@@ -1,0 +1,4 @@
+[basic_cpp_extension]
+extension_name = "h4ck.core"
+extension_display_name = "h4ck Core"
+version = "0.1.0"

@@ -1,0 +1,14 @@
+[package]
+title = "h4ck Console"
+version = "0.1.0"
+description = "USD Composer console toolbar: stock controls on the left, Copy and Clear on the right."
+category = "h4ck"
+
+[dependencies]
+"omni.ui" = {}
+"omni.kit.mainwindow" = {}
+"omni.kit.menu.utils" = {}
+"omni.kit.window.console" = {}
+
+[[python.module]]
+name = "h4ck.console"

@@ -1,0 +1,47 @@
+[package]
+title = "h4ck"
+version = "0.1.0"
+description = "Terminal and shells"
+keywords = ["app"]
+
+[dependencies]
+"omni.kit.uiapp" = {}
+"omni.kit.loop-default" = {}
+"omni.kit.window.console" = {}
+"h4ck.console" = {}
+"h4ck.core" = {}
+"h4ck.terminal" = {}
+"h4ck.shell" = {}
+
+[settings.app]
+window.title = "h4ck"
+fastShutdown = false
+runLoops.main.rateLimitEnabled = true
+runLoops.main.rateLimitFrequency = 60
+runLoops.main.rateLimitUsePrecisionSleep = true
+
+[settings.app.renderer]
+multiGpu.enabled = false
+
+[settings.exts."omni.gpu_foundation".startup]
+skipErrorDialogs = true
+
+# The QinHeng keyboard also exposes an unmapped joystick. h4ck does not use gamepads.
+[settings.log.sources."carb.windowing-glfw.gamepad"]
+enabled = false
+
+
+########################################################################################################################
+# BEGIN GENERATED PART (Remove from 'BEGIN' to 'END' to regenerate)
+########################################################################################################################
+
+# Kit SDK Version: 110.4.2+production.399290.36ca6bbb.gl
+
+# Version lock for all dependencies:
+[settings.app.exts]
+enabled = [
+]
+
+########################################################################################################################
+# END GENERATED PART
+########################################################################################################################

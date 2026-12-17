@@ -1,0 +1,4 @@
+[basic_cpp_extension]
+extension_name = "h4ck.shell"
+extension_display_name = "h4ck Shell"
+version = "0.1.0"

@@ -1,0 +1,16 @@
+# Interactive h4ck shell. bash --init-file replaces the normal startup, so this sources it.
+if [ -f /etc/bash.bashrc ]; then
+    . /etc/bash.bashrc
+fi
+if [ -n "$HOME" ] && [ -f "$HOME/.bashrc" ]; then
+    . "$HOME/.bashrc"
+fi
+if [ -n "$H4CK_BIN" ]; then
+    _h4ck_dir=${H4CK_BIN%/*}
+    case ":$PATH:" in
+        *":$_h4ck_dir:"*) ;;
+        *) PATH="$_h4ck_dir:$PATH" ;;
+    esac
+    export PATH
+    unset _h4ck_dir
+fi

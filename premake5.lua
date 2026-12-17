@@ -1,0 +1,40 @@
+-- Shared build scripts from repo_build package.
+repo_build = require("omni/repo/build")
+
+-- Repo root
+root = repo_build.get_abs_path(".")
+
+-- CUDA 12.4 on this machine. The Kit helper otherwise defaults to a packman CUDA path this repo does not fetch.
+nvccPath = "/usr/bin/nvcc"
+
+-- Run repo_kit_tools premake5-kit that includes a bunch of Kit-friendly tooling configuration.
+kit = require("_repo/deps/repo_kit_tools/kit-template/premake5-kit")
+kit.setup_all({ cppdialect = "C++17" })
+
+
+-- Registries config for testing
+repo_build.prebuild_copy {
+    { "%{root}/tools/deps/user.toml", "%{root}/_build/deps/user.toml" },
+}
+
+-- Apps: for each app generate batch files and a project based on kit files (e.g. my_name.my_app.kit)
+-- Kit registers the app as h4ck.app. The test launcher must use that id.
+define_app("h4ck.app")
+
+project "h4ck_api"
+    kind "ConsoleApp"
+    language "C++"
+    files { "api/main.cpp" }
+    targetdir "%{root}/_build/linux-x86_64/release"
+    targetname "h4ck"
+    exceptionhandling "Off"
+    rtti "Off"
+
+project "h4ck_mcp"
+    kind "ConsoleApp"
+    language "C++"
+    files { "mcp/main.cpp" }
+    targetdir "%{root}/_build/linux-x86_64/release"
+    targetname "h4ck-mcp"
+    exceptionhandling "Off"
+    rtti "Off"
