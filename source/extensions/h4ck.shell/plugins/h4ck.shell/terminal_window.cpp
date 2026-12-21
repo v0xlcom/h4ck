@@ -23,6 +23,7 @@
 
 #include <nvToolsExt.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <dlfcn.h>
@@ -355,6 +356,14 @@ public:
         }
         m_update = dispatcher->observeEvent(carb::RStringKey("h4ck.shell.frame"), 0, omni::kit::kGlobalEventUpdate,
                                             [this](const carb::eventdispatcher::Event&) { onFrame(); });
+        if (auto* settings = carb::getCachedInterface<carb::settings::ISettings>())
+        {
+            const int warmup = settings->getAsInt("/exts/h4ck/shell/gpuWarmupFrames");
+            if (warmup > 0)
+            {
+                m_gpuWarmupFrames = warmup;
+            }
+        }
         auto* input = carb::getCachedInterface<carb::input::IInput>();
         if (input != nullptr)
         {
@@ -421,6 +430,12 @@ private:
         int scroll = 0;
         int seenHistory = -1;
         bool repaint = false;
+        bool selActive = false;
+        bool selDragging = false;
+        int selRow0 = 0;
+        int selCol0 = 0;
+        int selRow1 = 0;
+        int selCol1 = 0;
     };
 
     // The shell tab shows only the last folder of the cwd.
@@ -805,6 +820,11 @@ private:
         }
         quitClosedTabs();
         syncPanes();
+        for (auto& pane : m_panes)
+        {
+            ensurePresenter(pane);
+        }
+        pollSelectionDrag();
         retitleAll();
         takeShowRequest();
         followSelection();
@@ -911,29 +931,22 @@ private:
         }
     }
 
-    void wheelCell(const Pane& pane, int& row, int& col) const
+    bool cellAt(const Pane& pane, float screenX, float screenY, int& row, int& col) const
     {
         row = 0;
         col = 0;
-        if (pane.image == nullptr || pane.cols < 1 || pane.rows < 1 || m_input == nullptr)
+        if (pane.image == nullptr || pane.cols < 1 || pane.rows < 1)
         {
-            return;
+            return false;
         }
-        auto* window = omni::kit::getDefaultAppWindow();
-        carb::input::Mouse* mouse = window != nullptr ? window->getMouse() : nullptr;
-        if (mouse == nullptr)
-        {
-            return;
-        }
-        const carb::Float2 point = m_input->getMouseCoordsPixel(mouse);
         const float width = pane.image->getComputedWidth();
         const float height = pane.image->getComputedHeight();
         if (width < 1.f || height < 1.f)
         {
-            return;
+            return false;
         }
-        const float localX = point.x - pane.image->getScreenPositionX();
-        const float localY = point.y - pane.image->getScreenPositionY();
+        const float localX = screenX - pane.image->getScreenPositionX();
+        const float localY = screenY - pane.image->getScreenPositionY();
         col = static_cast<int>(localX / (width / static_cast<float>(pane.cols)));
         row = static_cast<int>(localY / (height / static_cast<float>(pane.rows)));
         if (col < 0)
@@ -951,6 +964,218 @@ private:
         if (row >= pane.rows)
         {
             row = pane.rows - 1;
+        }
+        return true;
+    }
+
+    void wheelCell(const Pane& pane, int& row, int& col) const
+    {
+        if (m_input == nullptr)
+        {
+            return;
+        }
+        auto* window = omni::kit::getDefaultAppWindow();
+        carb::input::Mouse* mouse = window != nullptr ? window->getMouse() : nullptr;
+        if (mouse == nullptr)
+        {
+            return;
+        }
+        const carb::Float2 point = m_input->getMouseCoordsPixel(mouse);
+        cellAt(pane, point.x, point.y, row, col);
+    }
+
+    static void normalizeSelection(int rows, int cols, int& r0, int& c0, int& r1, int& c1)
+    {
+        if (r0 > r1 || (r0 == r1 && c0 > c1))
+        {
+            std::swap(r0, r1);
+            std::swap(c0, c1);
+        }
+        if (r0 < 0)
+        {
+            r0 = 0;
+        }
+        if (r1 >= rows)
+        {
+            r1 = rows - 1;
+        }
+        if (c0 < 0)
+        {
+            c0 = 0;
+        }
+        if (c1 >= cols)
+        {
+            c1 = cols - 1;
+        }
+    }
+
+    static void invertCell(h4ck::Cell& cell)
+    {
+        const uint32_t fg = cell.fg;
+        cell.fg = cell.bg;
+        cell.bg = fg;
+    }
+
+    void applySelection(Pane& pane, std::vector<h4ck::Cell>& cells) const
+    {
+        if (!pane.selActive || m_cols < 1 || m_rows < 1)
+        {
+            return;
+        }
+        int r0 = pane.selRow0;
+        int c0 = pane.selCol0;
+        int r1 = pane.selRow1;
+        int c1 = pane.selCol1;
+        normalizeSelection(m_rows, m_cols, r0, c0, r1, c1);
+        for (int row = r0; row <= r1; ++row)
+        {
+            const int left = row == r0 ? c0 : 0;
+            const int right = row == r1 ? c1 : m_cols - 1;
+            for (int col = left; col <= right; ++col)
+            {
+                invertCell(cells[static_cast<size_t>(row) * m_cols + col]);
+            }
+        }
+    }
+
+    std::string selectionText(const Pane& pane) const
+    {
+        if (!pane.selActive || m_harness == nullptr)
+        {
+            return {};
+        }
+        std::vector<h4ck::Cell> cells(static_cast<size_t>(m_rows) * m_cols);
+        const int history = m_harness->copyViewport(pane.session, pane.scroll, cells.data(), m_rows, m_cols);
+        if (history < 0)
+        {
+            return {};
+        }
+        int r0 = pane.selRow0;
+        int c0 = pane.selCol0;
+        int r1 = pane.selRow1;
+        int c1 = pane.selCol1;
+        normalizeSelection(m_rows, m_cols, r0, c0, r1, c1);
+        std::string out;
+        for (int row = r0; row <= r1; ++row)
+        {
+            if (row != r0)
+            {
+                out.push_back('\n');
+            }
+            const int left = row == r0 ? c0 : 0;
+            const int right = row == r1 ? c1 : m_cols - 1;
+            std::string line;
+            for (int col = left; col <= right; ++col)
+            {
+                const h4ck::Cell& cell = cells[static_cast<size_t>(row) * m_cols + col];
+                const uint32_t cp = cell.codepoint;
+                if (cp == 0 || cp == ' ')
+                {
+                    line.push_back(' ');
+                }
+                else if (cp < 128)
+                {
+                    line.push_back(static_cast<char>(cp));
+                }
+            }
+            while (!line.empty() && line.back() == ' ')
+            {
+                line.pop_back();
+            }
+            out += line;
+        }
+        return out;
+    }
+
+    void copySelectionToClipboard(const Pane& pane)
+    {
+        const std::string text = selectionText(pane);
+        if (text.empty())
+        {
+            return;
+        }
+        auto* windowing = carb::getCachedInterface<carb::windowing::IWindowing>();
+        if (windowing != nullptr && windowing->setClipboard != nullptr)
+        {
+            windowing->setClipboard(nullptr, text.c_str());
+        }
+    }
+
+    void pasteFromClipboard()
+    {
+        if (m_harness == nullptr || m_session < 0)
+        {
+            return;
+        }
+        auto* windowing = carb::getCachedInterface<carb::windowing::IWindowing>();
+        if (windowing != nullptr && windowing->getClipboard != nullptr)
+        {
+            const char* text = windowing->getClipboard(nullptr);
+            if (text != nullptr)
+            {
+                m_harness->writeBytes(m_session, text, static_cast<int>(std::strlen(text)));
+            }
+        }
+    }
+
+    void handleRightClick(Pane& pane)
+    {
+        if (pane.selActive && !selectionText(pane).empty())
+        {
+            copySelectionToClipboard(pane);
+            return;
+        }
+        pasteFromClipboard();
+    }
+
+    bool gpuReady() const
+    {
+        return m_frame >= m_gpuWarmupFrames;
+    }
+
+    void ensurePresenter(Pane& pane)
+    {
+        if (pane.presenter != nullptr || !gpuReady())
+        {
+            return;
+        }
+        pane.presenter = h4ck::presenterCreate();
+        if (m_session == pane.session)
+        {
+            m_presenter = pane.presenter;
+        }
+    }
+
+    void pollSelectionDrag()
+    {
+        if (m_input == nullptr)
+        {
+            return;
+        }
+        auto* window = omni::kit::getDefaultAppWindow();
+        carb::input::Mouse* mouse = window != nullptr ? window->getMouse() : nullptr;
+        if (mouse == nullptr)
+        {
+            return;
+        }
+        const carb::Float2 point = m_input->getMouseCoordsPixel(mouse);
+        for (auto& pane : m_panes)
+        {
+            if (!pane.selDragging || !paneInFront(pane))
+            {
+                continue;
+            }
+            int row = 0;
+            int col = 0;
+            if (cellAt(pane, point.x, point.y, row, col))
+            {
+                if (row != pane.selRow1 || col != pane.selCol1)
+                {
+                    pane.selRow1 = row;
+                    pane.selCol1 = col;
+                    pane.repaint = true;
+                }
+            }
         }
     }
 
@@ -1035,6 +1260,31 @@ private:
         {
             cells[static_cast<size_t>(cursorRow - row0) * static_cast<size_t>(m_cols) + static_cast<size_t>(cursorCol)].flags &= ~8u;
         }
+        if (Pane* pane = findPane(m_session))
+        {
+            if (pane->scroll == 0 && pane->selActive)
+            {
+                int r0 = pane->selRow0;
+                int c0 = pane->selCol0;
+                int r1 = pane->selRow1;
+                int c1 = pane->selCol1;
+                normalizeSelection(m_rows, m_cols, r0, c0, r1, c1);
+                for (int local = 0; local < copied; ++local)
+                {
+                    const int row = row0 + local;
+                    if (row < r0 || row > r1)
+                    {
+                        continue;
+                    }
+                    const int left = row == r0 ? c0 : 0;
+                    const int right = row == r1 ? c1 : m_cols - 1;
+                    for (int col = left; col <= right; ++col)
+                    {
+                        invertCell(cells[static_cast<size_t>(local) * m_cols + col]);
+                    }
+                }
+            }
+        }
         H4ckFrameRange frameRange;
         h4ck::presenterPaint(m_presenter, cells.data(), m_cols, row0, copied, m_rows, m_provider.get());
     }
@@ -1087,6 +1337,10 @@ private:
             {
                 cell.flags &= ~8u;
             }
+        }
+        if (Pane* pane = findPane(m_session))
+        {
+            applySelection(*pane, cells);
         }
         H4ckFrameRange frameRange;
         h4ck::presenterPaint(m_presenter, cells.data(), m_cols, 0, m_rows, m_rows, m_provider.get());
@@ -1272,7 +1526,6 @@ private:
         m_session = session;
         m_cols = 80;
         m_rows = 24;
-        m_presenter = h4ck::presenterCreate();
         const std::string path = displayPath(cwdOf(session));
         m_window = omni::ui::Window::create(shellWindowTitle(path, session));
         // The grid is the client area. The wheel scrolls the terminal, not this window.
@@ -1380,14 +1633,55 @@ private:
             omni::ui::ContainerStack::instance().push(layer);
             auto image = omni::ui::ImageWithProvider::create(std::static_pointer_cast<omni::ui::ImageProvider>(provider));
             image->setAlignment(omni::ui::Alignment::eLeftTop);
-            image->setMousePressedFn([this, session](float, float, int32_t, carb::input::KeyboardModifierFlags) {
-                const Pane* pane = findPane(session);
+            image->setMousePressedFn([this, session](float x, float y, int32_t button,
+                                                     carb::input::KeyboardModifierFlags mods) {
+                Pane* pane = findPane(session);
                 if (pane == nullptr || !paneInFront(*pane))
                 {
                     return;
                 }
                 activate(session);
                 arm();
+                const bool shift = (static_cast<int>(mods) & h4ck::kModShift) != 0;
+                if (button == 1)
+                {
+                    bind(*pane);
+                    handleRightClick(*pane);
+                    return;
+                }
+                if (button != 0)
+                {
+                    return;
+                }
+                if (shift)
+                {
+                    int row = 0;
+                    int col = 0;
+                    if (!cellAt(*pane, x, y, row, col))
+                    {
+                        return;
+                    }
+                    pane->selActive = true;
+                    pane->selDragging = true;
+                    pane->selRow0 = row;
+                    pane->selCol0 = col;
+                    pane->selRow1 = row;
+                    pane->selCol1 = col;
+                    pane->repaint = true;
+                    return;
+                }
+                pane->selActive = false;
+                pane->selDragging = false;
+            });
+            image->setMouseReleasedFn([this, session](float, float, int32_t button, carb::input::KeyboardModifierFlags) {
+                if (button != 0)
+                {
+                    return;
+                }
+                if (Pane* pane = findPane(session))
+                {
+                    pane->selDragging = false;
+                }
             });
             image->setMouseWheelFn(wheel);
             image->setScrollOnlyWindowHovered(false);
@@ -1763,6 +2057,14 @@ private:
         {
             return;
         }
+        if ((mods & h4ck::kModCtrl) && (mods & h4ck::kModShift) && keyboardKey == carb::input::KeyboardInput::eC)
+        {
+            if (Pane* pane = findPane(m_session))
+            {
+                copySelectionToClipboard(*pane);
+            }
+            return;
+        }
         if ((mods & h4ck::kModCtrl) && (mods & h4ck::kModShift) && keyboardKey == carb::input::KeyboardInput::eV)
         {
             auto* windowing = carb::getCachedInterface<carb::windowing::IWindowing>();
@@ -1822,6 +2124,7 @@ private:
     uint8_t m_held[128] = {};
     int m_frame = 0;
     int m_wheelFrame = -1;
+    int m_gpuWarmupFrames = 120;
 };
 
 const carb::PluginImplDesc kPluginImpl = {

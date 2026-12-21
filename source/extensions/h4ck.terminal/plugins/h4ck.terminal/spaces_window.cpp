@@ -204,10 +204,16 @@ public:
             }
         });
         h4ck::installAppMenu(m_harness);
+        installShellPersistence();
     }
 
     void onShutdown() override
     {
+        h4ck::saveDefaultLayout();
+        if (m_harness != nullptr)
+        {
+            m_harness->saveShells();
+        }
         h4ck::removeAppMenu();
         m_update.reset();
         if (m_window)
@@ -335,13 +341,32 @@ private:
         m_harness->finishWindowRequest(result.c_str());
     }
 
+    static bool restoreDelayed(h4ck::IHarness* harness)
+    {
+        if (harness == nullptr || harness->sessionCount() > 0)
+        {
+            return false;
+        }
+        static int frames = 0;
+        constexpr int kDelay = 120;
+        if (frames < kDelay)
+        {
+            ++frames;
+            return true;
+        }
+        return false;
+    }
+
     void refresh()
     {
         if (m_harness == nullptr)
         {
             return;
         }
-        restoreLastAgent(m_harness);
+        if (!restoreDelayed(m_harness))
+        {
+            restoreLastAgent(m_harness);
+        }
         serveWindows();
         if (!m_window)
         {
@@ -562,7 +587,12 @@ private:
         const auto now = std::chrono::steady_clock::now();
         if (watch.seen && ai && watch.clock != clock)
         {
-            watch.busyUntil = now + std::chrono::milliseconds(500);
+            const int ageMs = m_harness->sessionInputAgeMs(session);
+            const bool fromUserInput = ageMs >= 0 && ageMs <= 700;
+            if (!fromUserInput)
+            {
+                watch.busyUntil = now + std::chrono::milliseconds(500);
+            }
         }
         watch.clock = clock;
         watch.seen = true;

@@ -402,6 +402,16 @@ std::string handle(const std::string& json)
         out << "]}\n";
         return out.str();
     }
+    if (op == "session.save")
+    {
+        Cmd cmd{ Op::SaveShells };
+        submit(cmd);
+        if (!cmd.ok)
+        {
+            return fail("save failed");
+        }
+        return std::string("{\"ok\":true,\"shells\":") + std::to_string(cmd.result) + "}\n";
+    }
     if (op == "session.dirty")
     {
         int rows[256];
@@ -450,6 +460,14 @@ std::string handle(const std::string& json)
         const char* action = op.c_str() + 7;
         return waitWindowRequest(action, field(json, "title"));
     }
+    if (op == "browser.open")
+    {
+        return waitBrowserRequest("open", field(json, "url"));
+    }
+    if (op == "browser.status")
+    {
+        return waitBrowserRequest("status", "");
+    }
     return fail("unknown op");
 }
 
@@ -497,6 +515,7 @@ struct WindowSlot
 };
 
 WindowSlot g_window;
+WindowSlot g_browser;
 
 void copyField(char* dest, int cap, const std::string& text)
 {
@@ -560,6 +579,57 @@ std::string waitWindowRequest(const std::string& action, const std::string& titl
         return "{\"ok\":false,\"error\":\"timeout\"}\n";
     }
     return g_window.result;
+}
+
+int takeBrowserRequest(char* action, int actionCap, char* url, int urlCap)
+{
+    std::lock_guard<std::mutex> lock(g_browser.mu);
+    if (!g_browser.pending || g_browser.finished)
+    {
+        return 0;
+    }
+    copyField(action, actionCap, g_browser.action);
+    copyField(url, urlCap, g_browser.title);
+    return 1;
+}
+
+void finishBrowserRequest(const char* resultJson)
+{
+    std::lock_guard<std::mutex> lock(g_browser.mu);
+    if (!g_browser.pending)
+    {
+        return;
+    }
+    g_browser.result = resultJson != nullptr ? resultJson : "{\"ok\":false,\"error\":\"empty\"}\n";
+    g_browser.finished = true;
+    g_browser.pending = false;
+    g_browser.cv.notify_all();
+}
+
+std::string waitBrowserRequest(const std::string& action, const std::string& url)
+{
+    std::unique_lock<std::mutex> lock(g_browser.mu);
+    if (g_browser.pending)
+    {
+        return "{\"ok\":false,\"error\":\"busy\"}\n";
+    }
+    ++g_browser.epoch;
+    const int mine = g_browser.epoch;
+    g_browser.action = action;
+    g_browser.title = url;
+    g_browser.result.clear();
+    g_browser.finished = false;
+    g_browser.pending = true;
+    g_browser.cv.wait_for(lock, std::chrono::seconds(12), [&] { return g_browser.finished && g_browser.epoch == mine; });
+    if (!g_browser.finished || g_browser.epoch != mine)
+    {
+        if (g_browser.epoch == mine)
+        {
+            g_browser.pending = false;
+        }
+        return "{\"ok\":false,\"error\":\"timeout\"}\n";
+    }
+    return g_browser.result;
 }
 
 void startSocket()

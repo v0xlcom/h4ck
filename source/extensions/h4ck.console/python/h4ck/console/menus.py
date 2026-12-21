@@ -51,6 +51,7 @@ def _register_h4ck_items() -> None:
     menu_utils.add_menu_items(
         [
             MenuItemDescription(name="Terminal", ticked=True, ticked_fn=lambda: _window_visible("Terminal"), onclick_fn=lambda: _toggle_window("Terminal")),
+            MenuItemDescription(name="Browser", ticked=True, ticked_fn=lambda: _window_visible("Browser"), onclick_fn=lambda: _toggle_window("Browser")),
         ],
         "Window",
         delegate=squares,

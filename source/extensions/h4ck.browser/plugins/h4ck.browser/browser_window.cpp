@@ -1,0 +1,1119 @@
+#include <h4ck/core/IHarness.h>
+
+#include <carb/PluginUtils.h>
+#include <carb/eventdispatcher/IEventDispatcher.h>
+#include <carb/logging/Log.h>
+#include <carb/windowing/IWindowing.h>
+
+#include <omni/ext/IExt.h>
+#include <omni/kit/IApp.h>
+#include <omni/kit/IAppWindow.h>
+#include <omni/ui/ContainerScope.h>
+#include <omni/ui/Frame.h>
+#include <omni/ui/Window.h>
+#include <omni/ui/Workspace.h>
+
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+
+#include <algorithm>
+#include <chrono>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
+#include <fstream>
+#include <poll.h>
+#include <spawn.h>
+#include <sstream>
+#include <string>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <vector>
+
+extern char** environ;
+
+#ifndef SYS_pidfd_open
+#define SYS_pidfd_open 434
+#endif
+
+namespace
+{
+
+int pidfdOpen(pid_t pid)
+{
+    return static_cast<int>(syscall(SYS_pidfd_open, pid, 0));
+}
+
+std::string homeDirectory()
+{
+    const char* home = std::getenv("HOME");
+    return (home != nullptr && home[0] != '\0') ? std::string(home) : std::string("/tmp");
+}
+
+std::string dataDirectory()
+{
+    const std::string root = homeDirectory();
+    mkdir((root + "/.local").c_str(), 0755);
+    mkdir((root + "/.local/share").c_str(), 0755);
+    mkdir((root + "/.local/share/h4ck").c_str(), 0755);
+    return root + "/.local/share/h4ck";
+}
+
+std::string profileDirectory()
+{
+    const std::string dir = dataDirectory() + "/browser-profile";
+    mkdir(dir.c_str(), 0755);
+    return dir;
+}
+
+std::string sessionPath()
+{
+    return dataDirectory() + "/browser-session";
+}
+
+bool processAlive(pid_t pid)
+{
+    return pid > 1 && ::kill(pid, 0) == 0;
+}
+
+std::string readFile(const std::string& path)
+{
+    std::ifstream in(path);
+    if (!in)
+    {
+        return {};
+    }
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+std::string trim(std::string text)
+{
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ' || text.back() == '\t'))
+    {
+        text.pop_back();
+    }
+    size_t start = 0;
+    while (start < text.size() && (text[start] == ' ' || text[start] == '\t'))
+    {
+        ++start;
+    }
+    return text.substr(start);
+}
+
+std::string runCapture(const char* file, char* const argv[])
+{
+    int pipefd[2];
+    if (pipe(pipefd) != 0)
+    {
+        return {};
+    }
+    posix_spawn_file_actions_t actions;
+    if (posix_spawn_file_actions_init(&actions) != 0)
+    {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        return {};
+    }
+    posix_spawn_file_actions_adddup2(&actions, pipefd[1], STDOUT_FILENO);
+    posix_spawn_file_actions_addclose(&actions, pipefd[0]);
+    posix_spawn_file_actions_addclose(&actions, pipefd[1]);
+    posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+    pid_t child = 0;
+    const int spawned = posix_spawnp(&child, file, &actions, nullptr, argv, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    close(pipefd[1]);
+    if (spawned != 0)
+    {
+        close(pipefd[0]);
+        return {};
+    }
+    std::string out;
+    char buf[256];
+    for (;;)
+    {
+        const ssize_t n = ::read(pipefd[0], buf, sizeof buf);
+        if (n > 0)
+        {
+            out.append(buf, static_cast<size_t>(n));
+            continue;
+        }
+        break;
+    }
+    close(pipefd[0]);
+    int status = 0;
+    waitpid(child, &status, 0);
+    return trim(out);
+}
+
+std::string desktopExec(const std::string& desktopId)
+{
+    std::string name = desktopId;
+    if (name.size() > 8 && name.substr(name.size() - 8) == ".desktop")
+    {
+        name.resize(name.size() - 8);
+    }
+    const std::string file = name + ".desktop";
+    const std::string candidates[] = {
+        homeDirectory() + "/.local/share/applications/" + file,
+        std::string("/usr/local/share/applications/") + file,
+        std::string("/usr/share/applications/") + file,
+    };
+    std::string text;
+    for (const auto& path : candidates)
+    {
+        text = readFile(path);
+        if (!text.empty())
+        {
+            break;
+        }
+    }
+    if (text.empty())
+    {
+        return {};
+    }
+    std::istringstream in(text);
+    std::string line;
+    bool inDesktop = false;
+    while (std::getline(in, line))
+    {
+        if (!line.empty() && line.back() == '\r')
+        {
+            line.pop_back();
+        }
+        if (line == "[Desktop Entry]")
+        {
+            inDesktop = true;
+            continue;
+        }
+        if (!line.empty() && line[0] == '[')
+        {
+            inDesktop = false;
+            continue;
+        }
+        if (!inDesktop || line.rfind("Exec=", 0) != 0)
+        {
+            continue;
+        }
+        std::string exec = line.substr(5);
+        std::string token;
+        bool quoted = false;
+        for (size_t i = 0; i < exec.size(); ++i)
+        {
+            const char c = exec[i];
+            if (c == '"')
+            {
+                quoted = !quoted;
+                continue;
+            }
+            if (!quoted && (c == ' ' || c == '\t'))
+            {
+                break;
+            }
+            if (c == '%' && i + 1 < exec.size())
+            {
+                ++i;
+                continue;
+            }
+            token.push_back(c);
+        }
+        return token;
+    }
+    return {};
+}
+
+std::string findOnPath(const std::string& name)
+{
+    if (name.empty())
+    {
+        return {};
+    }
+    if (name.find('/') != std::string::npos)
+    {
+        return ::access(name.c_str(), X_OK) == 0 ? name : std::string();
+    }
+    const char* path = std::getenv("PATH");
+    if (path == nullptr || path[0] == '\0')
+    {
+        path = "/usr/bin:/bin";
+    }
+    std::string walk = path;
+    size_t start = 0;
+    while (start <= walk.size())
+    {
+        const size_t end = walk.find(':', start);
+        const std::string dir = walk.substr(start, end == std::string::npos ? std::string::npos : end - start);
+        const std::string candidate = (dir.empty() ? std::string(".") : dir) + "/" + name;
+        if (::access(candidate.c_str(), X_OK) == 0)
+        {
+            return candidate;
+        }
+        if (end == std::string::npos)
+        {
+            break;
+        }
+        start = end + 1;
+    }
+    return {};
+}
+
+std::string resolveBrowser()
+{
+    char* argv[] = { const_cast<char*>("xdg-settings"), const_cast<char*>("get"),
+                     const_cast<char*>("default-web-browser"), nullptr };
+    const std::string desktop = runCapture("xdg-settings", argv);
+    const std::string exec = desktop.empty() ? std::string() : desktopExec(desktop);
+    const std::string found = findOnPath(exec);
+    if (!found.empty())
+    {
+        return found;
+    }
+    const std::string firefox = findOnPath("firefox");
+    if (!firefox.empty())
+    {
+        return firefox;
+    }
+    return "/usr/bin/firefox";
+}
+
+int pickDisplay()
+{
+    for (int n = 20; n < 80; ++n)
+    {
+        char lock[64];
+        char sock[64];
+        std::snprintf(lock, sizeof lock, "/tmp/.X%d-lock", n);
+        std::snprintf(sock, sizeof sock, "/tmp/.X11-unix/X%d", n);
+        if (::access(lock, F_OK) != 0 && ::access(sock, F_OK) != 0)
+        {
+            return n;
+        }
+    }
+    return -1;
+}
+
+void writeSession(int display, pid_t pgid, pid_t xephyr, pid_t browser)
+{
+    FILE* file = std::fopen(sessionPath().c_str(), "w");
+    if (file == nullptr)
+    {
+        return;
+    }
+    std::fprintf(file, "%d %d %d %d\n", display, static_cast<int>(pgid), static_cast<int>(xephyr),
+                 static_cast<int>(browser));
+    std::fclose(file);
+}
+
+void clearSessionFile()
+{
+    ::unlink(sessionPath().c_str());
+}
+
+void killGroup(pid_t pgid, int signal)
+{
+    if (pgid > 1)
+    {
+        ::kill(-pgid, signal);
+    }
+}
+
+void waitPid(pid_t pid, int millis)
+{
+    if (pid <= 1)
+    {
+        return;
+    }
+    const int fd = pidfdOpen(pid);
+    if (fd < 0)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(millis);
+        while (processAlive(pid) && std::chrono::steady_clock::now() < deadline)
+        {
+            usleep(20000);
+        }
+        return;
+    }
+    pollfd pfd{ fd, POLLIN, 0 };
+    poll(&pfd, 1, millis);
+    close(fd);
+}
+
+void reapPid(pid_t pid)
+{
+    if (pid > 1)
+    {
+        waitpid(pid, nullptr, WNOHANG);
+    }
+}
+
+void cleanupStale()
+{
+    const std::string text = readFile(sessionPath());
+    int display = -1;
+    int pgid = 0;
+    int xephyr = 0;
+    int browser = 0;
+    if (std::sscanf(text.c_str(), "%d %d %d %d", &display, &pgid, &xephyr, &browser) < 2)
+    {
+        return;
+    }
+    const bool groupAlive = processAlive(static_cast<pid_t>(pgid)) || processAlive(static_cast<pid_t>(xephyr)) ||
+                            processAlive(static_cast<pid_t>(browser));
+    if (groupAlive)
+    {
+        killGroup(static_cast<pid_t>(pgid), SIGTERM);
+        waitPid(static_cast<pid_t>(browser), 800);
+        waitPid(static_cast<pid_t>(xephyr), 800);
+        killGroup(static_cast<pid_t>(pgid), SIGKILL);
+        waitPid(static_cast<pid_t>(xephyr), 400);
+    }
+    if (display >= 20)
+    {
+        char lock[64];
+        char sock[64];
+        std::snprintf(lock, sizeof lock, "/tmp/.X%d-lock", display);
+        std::snprintf(sock, sizeof sock, "/tmp/.X11-unix/X%d", display);
+        const std::string lockText = trim(readFile(lock));
+        const int lockPid = std::atoi(lockText.c_str());
+        if (lockPid <= 1 || !processAlive(static_cast<pid_t>(lockPid)))
+        {
+            ::unlink(lock);
+            ::unlink(sock);
+        }
+    }
+    clearSessionFile();
+}
+
+bool waitForSocket(int display, int millis)
+{
+    char sock[64];
+    std::snprintf(sock, sizeof sock, "/tmp/.X11-unix/X%d", display);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(millis);
+    while (std::chrono::steady_clock::now() < deadline)
+    {
+        if (::access(sock, F_OK) == 0)
+        {
+            return true;
+        }
+        usleep(20000);
+    }
+    return ::access(sock, F_OK) == 0;
+}
+
+char** copyEnviron(const std::string& display, std::vector<std::string>& store, std::vector<char*>& ptrs)
+{
+    store.clear();
+    ptrs.clear();
+    bool replaced = false;
+    for (char** env = environ; env != nullptr && *env != nullptr; ++env)
+    {
+        if (std::strncmp(*env, "DISPLAY=", 8) == 0)
+        {
+            store.push_back(std::string("DISPLAY=") + display);
+            replaced = true;
+        }
+        else
+        {
+            store.emplace_back(*env);
+        }
+    }
+    if (!replaced)
+    {
+        store.push_back(std::string("DISPLAY=") + display);
+    }
+    for (auto& item : store)
+    {
+        ptrs.push_back(item.data());
+    }
+    ptrs.push_back(nullptr);
+    return ptrs.data();
+}
+
+pid_t spawnArgv(const char* path, char* const argv[], char** env, pid_t pgroup, bool newGroup)
+{
+    posix_spawn_file_actions_t actions;
+    posix_spawnattr_t attr;
+    if (posix_spawn_file_actions_init(&actions) != 0 || posix_spawnattr_init(&attr) != 0)
+    {
+        return -1;
+    }
+    posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/tmp/h4ck-browser.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+    posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO);
+    short flags = 0;
+    if (newGroup)
+    {
+        flags = static_cast<short>(flags | POSIX_SPAWN_SETPGROUP);
+        posix_spawnattr_setpgroup(&attr, 0);
+    }
+    else if (pgroup > 1)
+    {
+        flags = static_cast<short>(flags | POSIX_SPAWN_SETPGROUP);
+        posix_spawnattr_setpgroup(&attr, pgroup);
+    }
+    posix_spawnattr_setflags(&attr, flags);
+    pid_t child = 0;
+    const int rc = posix_spawnp(&child, path, &actions, &attr, argv, env != nullptr ? env : environ);
+    posix_spawn_file_actions_destroy(&actions);
+    posix_spawnattr_destroy(&attr);
+    return rc == 0 ? child : -1;
+}
+
+class BrowserExtension : public omni::ext::IExt
+{
+public:
+    void onStartup(const char*) override
+    {
+        m_harness = carb::getCachedInterface<h4ck::IHarness>();
+        cleanupStale();
+        m_browserBin = resolveBrowser();
+        auto* dispatcher = carb::getCachedInterface<carb::eventdispatcher::IEventDispatcher>();
+        if (dispatcher != nullptr)
+        {
+            m_update = dispatcher->observeEvent(carb::RStringKey("h4ck.browser.frame"), 0, omni::kit::kGlobalEventUpdate,
+                                                [this](const carb::eventdispatcher::Event&) { onFrame(); });
+        }
+        omni::ui::Workspace::setShowWindowFn("Browser", [this](bool visible) {
+            if (visible && !m_window)
+            {
+                build();
+            }
+            if (m_window)
+            {
+                m_window->setVisible(visible);
+            }
+            if (!visible)
+            {
+                unmapChild();
+            }
+        });
+        build();
+        if (m_window)
+        {
+            m_window->setVisible(false);
+        }
+    }
+
+    void onShutdown() override
+    {
+        m_update.reset();
+        unmapChild();
+        stopProcesses();
+        destroyChild();
+        if (m_window)
+        {
+            m_window->destroy();
+            m_window.reset();
+        }
+        if (m_dpy != nullptr)
+        {
+            XCloseDisplay(m_dpy);
+            m_dpy = nullptr;
+        }
+    }
+
+private:
+    void build()
+    {
+        if (m_window)
+        {
+            return;
+        }
+        m_window = omni::ui::Window::create("Browser");
+        m_window->setFlags(omni::ui::Window::kWindowFlagNoSavedSettings | omni::ui::Window::kWindowFlagNoScrollbar |
+                           omni::ui::Window::kWindowFlagNoScrollWithMouse);
+        m_window->setPaddingX(0.f);
+        m_window->setPaddingY(0.f);
+        m_window->setWidth(960);
+        m_window->setHeight(700);
+        m_window->setExclusiveKeyboard(true);
+        m_window->setFocusPolicy(omni::ui::Window::FocusPolicy::eFocusOnAnyMouseDown);
+        m_window->setRasterPolicy(omni::ui::RasterPolicy::eNever);
+        auto frame = m_window->getFrame();
+        frame->setBuildFn([this, frame]() {
+            omni::ui::ContainerStack::instance().push(frame);
+            m_content = omni::ui::Frame::create();
+            m_content->setMousePressedFn([this](float, float, int32_t, carb::input::KeyboardModifierFlags) { takeFocus(); });
+            omni::ui::ContainerStack::instance().pop();
+        });
+        m_window->setVisibilityChangedFn([this](const bool& visible) {
+            if (!visible)
+            {
+                unmapChild();
+            }
+        });
+        auto spaces = omni::ui::Workspace::getWindow("Terminal");
+        auto dock = omni::ui::Workspace::getWindow("DockSpace");
+        if (spaces)
+        {
+            m_window->deferredDockIn("Terminal");
+        }
+        else if (dock)
+        {
+            m_window->deferredDockIn("DockSpace");
+        }
+    }
+
+    bool nativeHandles()
+    {
+        auto* app = omni::kit::getDefaultAppWindow();
+        auto* windowing = carb::getCachedInterface<carb::windowing::IWindowing>();
+        if (app == nullptr || windowing == nullptr || app->getWindow() == nullptr)
+        {
+            return false;
+        }
+        if (windowing->getNativeDisplay == nullptr || windowing->getNativeWindow == nullptr)
+        {
+            return false;
+        }
+        m_kitDisplay = static_cast<Display*>(windowing->getNativeDisplay(app->getWindow()));
+        m_kitWindow = static_cast<Window>(reinterpret_cast<uintptr_t>(windowing->getNativeWindow(app->getWindow())));
+        if (m_dpy == nullptr)
+        {
+            m_dpy = XOpenDisplay(nullptr);
+        }
+        return m_dpy != nullptr && m_kitWindow != 0;
+    }
+
+    bool ensureChild()
+    {
+        if (!nativeHandles())
+        {
+            return false;
+        }
+        if (m_child != 0)
+        {
+            return true;
+        }
+        XSetWindowAttributes attrs{};
+        attrs.override_redirect = True;
+        attrs.background_pixel = BlackPixel(m_dpy, DefaultScreen(m_dpy));
+        attrs.event_mask = StructureNotifyMask;
+        m_child = XCreateWindow(m_dpy, m_kitWindow, 0, 0, 64, 64, 0, CopyFromParent, InputOutput, CopyFromParent,
+                                CWOverrideRedirect | CWBackPixel | CWEventMask, &attrs);
+        if (m_child == 0)
+        {
+            CARB_LOG_WARN("h4ck.browser: could not create the embed child");
+            return false;
+        }
+        XFlush(m_dpy);
+        return true;
+    }
+
+    void unmapChild()
+    {
+        if (m_dpy != nullptr && m_child != 0 && m_mapped)
+        {
+            XUnmapWindow(m_dpy, m_child);
+            XFlush(m_dpy);
+        }
+        m_mapped = false;
+        m_haveFocus = false;
+        restoreKitFocus();
+    }
+
+    void destroyChild()
+    {
+        unmapChild();
+        if (m_dpy != nullptr && m_child != 0)
+        {
+            XDestroyWindow(m_dpy, m_child);
+            XFlush(m_dpy);
+        }
+        m_child = 0;
+    }
+
+    bool tabInFront() const
+    {
+        if (!m_window || !m_window->isVisible())
+        {
+            return false;
+        }
+        if (m_window->getHeight() < 8.f || m_window->getWidth() < 8.f)
+        {
+            return false;
+        }
+        if (!m_window->isDocked())
+        {
+            return true;
+        }
+        return m_window->isSelectedInDock();
+    }
+
+    bool menuOpen() const
+    {
+        if (m_dpy == nullptr || m_kitWindow == 0)
+        {
+            return false;
+        }
+        Window rootRet = 0;
+        Window childRet = 0;
+        int rootX = 0;
+        int rootY = 0;
+        int winX = 0;
+        int winY = 0;
+        unsigned mask = 0;
+        if (!XQueryPointer(m_dpy, m_kitWindow, &rootRet, &childRet, &rootX, &rootY, &winX, &winY, &mask))
+        {
+            return false;
+        }
+        if (winY >= 0 && winY < 40)
+        {
+            return true;
+        }
+        auto menu = std::static_pointer_cast<omni::ui::Window>(omni::ui::Workspace::getWindow("h4ck"));
+        if (menu && menu->getFocused())
+        {
+            return true;
+        }
+        return false;
+    }
+
+    bool contentRect(int& x, int& y, int& w, int& h)
+    {
+        if (!m_window)
+        {
+            return false;
+        }
+        float sx = m_window->getPositionX();
+        float sy = m_window->getPositionY();
+        float sw = m_window->getWidth();
+        float sh = m_window->getHeight();
+        if (m_content)
+        {
+            const float cx = m_content->getScreenPositionX();
+            const float cy = m_content->getScreenPositionY();
+            const float cw = m_content->getComputedWidth();
+            const float ch = m_content->getComputedHeight();
+            if (cw > 8.f && ch > 8.f)
+            {
+                sx = cx;
+                sy = cy;
+                sw = cw;
+                sh = ch;
+            }
+        }
+        const float scale = omni::ui::Workspace::getDpiScale();
+        const float safe = scale > 0.1f ? scale : 1.f;
+        x = static_cast<int>(sx);
+        y = static_cast<int>(sy);
+        // Screen positions are pixels. Computed sizes are UI units.
+        w = static_cast<int>(sw * safe);
+        h = static_cast<int>(sh * safe);
+        if (w < 32)
+        {
+            w = 32;
+        }
+        if (h < 32)
+        {
+            h = 32;
+        }
+        return true;
+    }
+
+    void applyGeometry()
+    {
+        int x = 0;
+        int y = 0;
+        int w = 0;
+        int h = 0;
+        if (!contentRect(x, y, w, h) || !ensureChild())
+        {
+            return;
+        }
+        if (x == m_x && y == m_y && w == m_w && h == m_h && m_mapped)
+        {
+            return;
+        }
+        XMoveResizeWindow(m_dpy, m_child, x, y, static_cast<unsigned>(w), static_cast<unsigned>(h));
+        XRaiseWindow(m_dpy, m_child);
+        XFlush(m_dpy);
+        m_x = x;
+        m_y = y;
+        m_w = w;
+        m_h = h;
+    }
+
+    void mapChild()
+    {
+        if (!ensureChild())
+        {
+            return;
+        }
+        applyGeometry();
+        if (!m_mapped)
+        {
+            XMapRaised(m_dpy, m_child);
+            XFlush(m_dpy);
+            m_mapped = true;
+        }
+    }
+
+    Window xephyrWindow() const
+    {
+        if (m_dpy == nullptr || m_child == 0)
+        {
+            return 0;
+        }
+        Window root = 0;
+        Window parent = 0;
+        Window* children = nullptr;
+        unsigned count = 0;
+        if (!XQueryTree(m_dpy, m_child, &root, &parent, &children, &count) || children == nullptr)
+        {
+            return m_child;
+        }
+        const Window found = count > 0 ? children[0] : m_child;
+        XFree(children);
+        return found;
+    }
+
+    void takeFocus()
+    {
+        if (m_dpy == nullptr || m_child == 0 || !m_mapped)
+        {
+            return;
+        }
+        if (m_window)
+        {
+            m_window->focus();
+            m_window->setExclusiveKeyboard(true);
+        }
+        const Window target = xephyrWindow();
+        XSetInputFocus(m_dpy, target, RevertToParent, CurrentTime);
+        XFlush(m_dpy);
+        m_haveFocus = true;
+    }
+
+    void restoreKitFocus()
+    {
+        if (m_dpy == nullptr || m_kitWindow == 0)
+        {
+            return;
+        }
+        XSetInputFocus(m_dpy, m_kitWindow, RevertToParent, CurrentTime);
+        XFlush(m_dpy);
+        m_haveFocus = false;
+        if (m_window)
+        {
+            m_window->setExclusiveKeyboard(false);
+        }
+    }
+
+    bool startXephyr()
+    {
+        if (m_xephyr > 1 && processAlive(m_xephyr) && m_display >= 20)
+        {
+            return true;
+        }
+        cleanupStale();
+        m_display = pickDisplay();
+        if (m_display < 20 || !ensureChild())
+        {
+            CARB_LOG_WARN("h4ck.browser: no free display or embed child");
+            return false;
+        }
+        applyGeometry();
+        mapChild();
+        char display[16];
+        char parent[32];
+        char screen[32];
+        std::snprintf(display, sizeof display, ":%d", m_display);
+        std::snprintf(parent, sizeof parent, "%lu", static_cast<unsigned long>(m_child));
+        std::snprintf(screen, sizeof screen, "%dx%d", m_w > 0 ? m_w : 800, m_h > 0 ? m_h : 600);
+        char* argv[] = { const_cast<char*>("Xephyr"),
+                         display,
+                         const_cast<char*>("-parent"),
+                         parent,
+                         const_cast<char*>("-screen"),
+                         screen,
+                         const_cast<char*>("-resizeable"),
+                         const_cast<char*>("-no-host-grab"),
+                         const_cast<char*>("-nolisten"),
+                         const_cast<char*>("tcp"),
+                         const_cast<char*>("-ac"),
+                         nullptr };
+        m_xephyr = spawnArgv("/usr/bin/Xephyr", argv, nullptr, 0, true);
+        if (m_xephyr <= 1)
+        {
+            CARB_LOG_WARN("h4ck.browser: could not start Xephyr");
+            return false;
+        }
+        m_pgid = m_xephyr;
+        if (!waitForSocket(m_display, 4000))
+        {
+            CARB_LOG_WARN("h4ck.browser: Xephyr display :%d did not appear", m_display);
+            stopProcesses();
+            return false;
+        }
+        writeSession(m_display, m_pgid, m_xephyr, m_browser);
+        return true;
+    }
+
+    bool startBrowser(const std::string& url)
+    {
+        if (!startXephyr())
+        {
+            return false;
+        }
+        char display[16];
+        std::snprintf(display, sizeof display, ":%d", m_display);
+        std::vector<std::string> envStore;
+        std::vector<char*> envPtrs;
+        char** env = copyEnviron(display, envStore, envPtrs);
+        const std::string profile = profileDirectory();
+        std::vector<std::string> args;
+        args.push_back(m_browserBin);
+        const bool running = m_browser > 1 && processAlive(m_browser);
+        if (!running)
+        {
+            args.emplace_back("--new-instance");
+        }
+        args.emplace_back("--profile");
+        args.push_back(profile);
+        if (!url.empty())
+        {
+            args.push_back(url);
+        }
+        else if (!running)
+        {
+            args.emplace_back("about:blank");
+        }
+        std::vector<char*> argv;
+        for (auto& arg : args)
+        {
+            argv.push_back(arg.data());
+        }
+        argv.push_back(nullptr);
+        if (running && !url.empty())
+        {
+            // A second launch with the same profile asks the live Firefox to open the URL.
+            spawnArgv(m_browserBin.c_str(), argv.data(), env, m_pgid, false);
+            return true;
+        }
+        if (running)
+        {
+            return true;
+        }
+        m_browser = spawnArgv(m_browserBin.c_str(), argv.data(), env, m_pgid, false);
+        if (m_browser <= 1)
+        {
+            CARB_LOG_WARN("h4ck.browser: could not start %s", m_browserBin.c_str());
+            return false;
+        }
+        writeSession(m_display, m_pgid, m_xephyr, m_browser);
+        m_url = url;
+        return true;
+    }
+
+    void stopProcesses()
+    {
+        if (m_browser > 1)
+        {
+            ::kill(m_browser, SIGTERM);
+        }
+        if (m_xephyr > 1)
+        {
+            ::kill(m_xephyr, SIGTERM);
+        }
+        killGroup(m_pgid, SIGTERM);
+        waitPid(m_browser, 1500);
+        waitPid(m_xephyr, 1500);
+        if (processAlive(m_browser) || processAlive(m_xephyr) || processAlive(m_pgid))
+        {
+            killGroup(m_pgid, SIGKILL);
+            if (m_browser > 1)
+            {
+                ::kill(m_browser, SIGKILL);
+            }
+            if (m_xephyr > 1)
+            {
+                ::kill(m_xephyr, SIGKILL);
+            }
+            waitPid(m_browser, 400);
+            waitPid(m_xephyr, 400);
+        }
+        reapPid(m_browser);
+        reapPid(m_xephyr);
+        if (m_display >= 20)
+        {
+            char lock[64];
+            char sock[64];
+            std::snprintf(lock, sizeof lock, "/tmp/.X%d-lock", m_display);
+            std::snprintf(sock, sizeof sock, "/tmp/.X11-unix/X%d", m_display);
+            ::unlink(lock);
+            ::unlink(sock);
+        }
+        m_browser = -1;
+        m_xephyr = -1;
+        m_pgid = -1;
+        m_display = -1;
+        clearSessionFile();
+    }
+
+    bool showAndStart(const std::string& url)
+    {
+        if (!m_window)
+        {
+            build();
+        }
+        if (m_window)
+        {
+            m_window->setVisible(true);
+            omni::ui::Workspace::showWindow("Browser", true);
+            m_window->focus();
+        }
+        return startBrowser(url);
+    }
+
+    std::string statusJson() const
+    {
+        std::ostringstream out;
+        const bool xephyr = m_xephyr > 1 && processAlive(m_xephyr);
+        const bool browser = m_browser > 1 && processAlive(m_browser);
+        out << "{\"ok\":true,\"display\":" << m_display << ",\"xephyr\":" << (xephyr ? m_xephyr : -1)
+            << ",\"browser\":" << (browser ? m_browser : -1) << ",\"width\":" << m_w << ",\"height\":" << m_h
+            << ",\"visible\":" << (m_window && m_window->isVisible() ? "true" : "false") << "}\n";
+        return out.str();
+    }
+
+    void serveRequests()
+    {
+        if (m_harness == nullptr)
+        {
+            return;
+        }
+        char action[32];
+        char url[2048];
+        if (m_harness->takeBrowserRequest(action, static_cast<int>(sizeof action), url, static_cast<int>(sizeof url)) == 0)
+        {
+            return;
+        }
+        const std::string op = action;
+        std::string result = "{\"ok\":false,\"error\":\"unknown browser command\"}\n";
+        if (op == "open")
+        {
+            if (showAndStart(url))
+            {
+                result = statusJson();
+            }
+            else
+            {
+                result = "{\"ok\":false,\"error\":\"browser did not start\"}\n";
+            }
+        }
+        else if (op == "status")
+        {
+            result = statusJson();
+        }
+        m_harness->finishBrowserRequest(result.c_str());
+    }
+
+    void onFrame()
+    {
+        serveRequests();
+        if (!m_window)
+        {
+            return;
+        }
+        const bool show = tabInFront() && !menuOpen();
+        if (!show)
+        {
+            if (m_mapped)
+            {
+                unmapChild();
+            }
+            return;
+        }
+        if (m_xephyr <= 1 || !processAlive(m_xephyr))
+        {
+            startBrowser(m_url);
+        }
+        int x = 0;
+        int y = 0;
+        int w = 0;
+        int h = 0;
+        contentRect(x, y, w, h);
+        const auto now = std::chrono::steady_clock::now();
+        if (x != m_pendingX || y != m_pendingY || w != m_pendingW || h != m_pendingH)
+        {
+            m_pendingX = x;
+            m_pendingY = y;
+            m_pendingW = w;
+            m_pendingH = h;
+            m_pendingAt = now;
+            m_pending = true;
+        }
+        if (m_pending && now - m_pendingAt >= std::chrono::milliseconds(100))
+        {
+            applyGeometry();
+            m_pending = false;
+        }
+        mapChild();
+        const bool focused = m_window->getFocused();
+        if (focused && !m_haveFocus)
+        {
+            takeFocus();
+        }
+        else if (!focused && m_haveFocus)
+        {
+            restoreKitFocus();
+        }
+        if (m_browser > 1)
+        {
+            reapPid(m_browser);
+        }
+        if (m_xephyr > 1)
+        {
+            reapPid(m_xephyr);
+        }
+    }
+
+    h4ck::IHarness* m_harness = nullptr;
+    std::shared_ptr<omni::ui::Window> m_window;
+    std::shared_ptr<omni::ui::Frame> m_content;
+    carb::eventdispatcher::ObserverGuard m_update;
+    Display* m_dpy = nullptr;
+    Display* m_kitDisplay = nullptr;
+    Window m_kitWindow = 0;
+    Window m_child = 0;
+    std::string m_browserBin = "/usr/bin/firefox";
+    std::string m_url;
+    pid_t m_xephyr = -1;
+    pid_t m_browser = -1;
+    pid_t m_pgid = -1;
+    int m_display = -1;
+    int m_x = 0;
+    int m_y = 0;
+    int m_w = 0;
+    int m_h = 0;
+    int m_pendingX = -1;
+    int m_pendingY = -1;
+    int m_pendingW = -1;
+    int m_pendingH = -1;
+    bool m_mapped = false;
+    bool m_haveFocus = false;
+    bool m_pending = false;
+    std::chrono::steady_clock::time_point m_pendingAt = std::chrono::steady_clock::now();
+};
+
+const carb::PluginImplDesc kPluginImpl = {
+    "h4ck.browser.plugin",
+    "Browser window.",
+    "NVIDIA",
+    carb::PluginHotReload::eDisabled,
+    "dev",
+};
+
+} // namespace
+
+CARB_PLUGIN_IMPL(kPluginImpl, BrowserExtension)
+CARB_PLUGIN_IMPL_DEPS(omni::kit::IApp, omni::kit::IAppWindowFactory, carb::logging::ILogging, carb::windowing::IWindowing,
+                      h4ck::IHarness)
+
+void fillInterface(BrowserExtension&)
+{
+}

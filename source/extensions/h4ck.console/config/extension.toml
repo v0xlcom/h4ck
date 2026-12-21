@@ -1,6 +1,6 @@
 [package]
 title = "h4ck Console"
-version = "0.1.0"
+version = "0.2.0"
 description = "USD Composer console toolbar: stock controls on the left, Copy and Clear on the right."
 category = "h4ck"
 

@@ -45,5 +45,7 @@ struct HideKeepsShell
 void installAppMenu(IHarness* harness);
 void removeAppMenu();
 bool layoutFileExists();
+void saveDefaultLayout();
+void requestLayoutReapplyAfterShellRestore();
 
 } // namespace h4ck

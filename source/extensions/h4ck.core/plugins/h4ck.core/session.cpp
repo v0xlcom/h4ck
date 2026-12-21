@@ -76,7 +76,7 @@ int onResize(int, int, void*)
 int onPushLine(int cols, const VTermScreenCell* cells, void* user)
 {
     Session* session = fromUser(user);
-    if (session->scrollback.size() >= 200)
+    if (session->scrollback.size() >= 2000)
     {
         session->scrollback.splice(session->scrollback.end(), session->scrollback, session->scrollback.begin());
         std::vector<VTermScreenCell>& line = session->scrollback.back();
@@ -121,6 +121,11 @@ void onOutput(const char* bytes, size_t length, void* user)
 }
 
 } // namespace
+
+void touchInput(Session& session)
+{
+    session.lastInput = std::chrono::steady_clock::now();
+}
 
 void noteOutput(Session& session, const char* bytes, size_t length)
 {
@@ -188,6 +193,73 @@ void freeScreen(Session& session)
         session.vt = nullptr;
         session.screen = nullptr;
     }
+}
+
+static void lineToUtf8(const std::vector<VTermScreenCell>& line, std::string& out)
+{
+    for (const VTermScreenCell& cell : line)
+    {
+        const uint32_t cp = cell.chars[0];
+        if (cp == 0)
+        {
+            continue;
+        }
+        if (cp < 128)
+        {
+            out.push_back(static_cast<char>(cp));
+        }
+        else if (cp < 0x800)
+        {
+            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        }
+        else if (cp < 0x10000)
+        {
+            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        }
+    }
+    while (!out.empty() && out.back() == ' ')
+    {
+        out.pop_back();
+    }
+}
+
+std::string sessionTranscript(Session& session, int maxLines)
+{
+    std::string text;
+    if (maxLines < 1)
+    {
+        maxLines = 2000;
+    }
+    std::vector<std::vector<VTermScreenCell>> lines;
+    for (const std::vector<VTermScreenCell>& line : session.scrollback)
+    {
+        lines.push_back(line);
+    }
+    if (session.screen != nullptr && session.cols > 0 && session.rows > 0)
+    {
+        for (int y = 0; y < session.rows; ++y)
+        {
+            std::vector<VTermScreenCell> line(static_cast<size_t>(session.cols));
+            for (int col = 0; col < session.cols; ++col)
+            {
+                VTermPos pos{ y, col };
+                vterm_screen_get_cell(session.screen, pos, &line[static_cast<size_t>(col)]);
+            }
+            lines.push_back(std::move(line));
+        }
+    }
+    const int drop = static_cast<int>(lines.size()) > maxLines ? static_cast<int>(lines.size()) - maxLines : 0;
+    for (int i = drop; i < static_cast<int>(lines.size()); ++i)
+    {
+        std::string row;
+        lineToUtf8(lines[static_cast<size_t>(i)], row);
+        text += row;
+        text.push_back('\n');
+    }
+    return text;
 }
 
 std::string screenText(Session& session)

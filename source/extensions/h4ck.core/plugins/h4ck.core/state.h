@@ -41,6 +41,9 @@ struct Session
     int outputClock = 0;
     uint64_t screenHash = 0;
     std::chrono::steady_clock::time_point resizeQuietUntil{};
+    std::chrono::steady_clock::time_point lastInput{};
+    bool holdReads = false;
+    std::vector<char> heldInput;
     bool alive = false;
     int exitCode = -1;
     VTerm* vt = nullptr;
@@ -87,7 +90,16 @@ enum class Op
     Pulse,
     Mouse,
     Viewport,
+    InputAge,
+    Transcript,
+    Prime,
+    SaveShells,
 };
+
+void touchInput(Session& session);
+std::string sessionTranscript(Session& session, int maxLines);
+struct Harness;
+bool saveShellsFile(Harness& state);
 
 struct Cmd
 {
@@ -153,5 +165,8 @@ bool waitExit(int session, int millis, int* exitCode);
 int takeWindowRequest(char* action, int actionCap, char* title, int titleCap);
 void finishWindowRequest(const char* resultJson);
 std::string waitWindowRequest(const std::string& action, const std::string& title);
+int takeBrowserRequest(char* action, int actionCap, char* url, int urlCap);
+void finishBrowserRequest(const char* resultJson);
+std::string waitBrowserRequest(const std::string& action, const std::string& url);
 
 } // namespace h4ck

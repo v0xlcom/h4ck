@@ -1,6 +1,12 @@
 #include "agent_resume.h"
+#include "menu.h"
 
+#include <h4ck/core/IHarness.h>
+#include <h4ck/core/shell_persist.h>
+
+#include <carb/InterfaceUtils.h>
 #include <carb/logging/Log.h>
+#include <omni/ui/Workspace.h>
 
 #include <cctype>
 #include <cstdio>
@@ -12,6 +18,7 @@
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <algorithm>
 #include <vector>
 
 namespace
@@ -31,6 +38,106 @@ struct Record
 Record g_saved;
 bool g_loaded = false;
 bool g_restored = false;
+bool g_shellsJsonRestored = false;
+
+struct SavedShell
+{
+    int order = 0;
+    std::string cwd;
+    std::string title;
+    bool front = false;
+    std::string agent;
+    std::string agentSession;
+    int rows = 24;
+    int cols = 80;
+    std::string textFile;
+};
+
+std::string shareDir();
+std::string jsonString(const std::string& text, const char* key);
+std::string canonical(std::string name);
+
+std::string shellsJsonPath()
+{
+    return shareDir() + "/shells.json";
+}
+
+std::string readWhole(const std::string& path)
+{
+    std::ifstream in(path);
+    if (!in)
+    {
+        return {};
+    }
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+std::vector<SavedShell> readShellsFile()
+{
+    const std::string text = readWhole(shellsJsonPath());
+    if (text.empty())
+    {
+        return {};
+    }
+    auto numberField = [](const std::string& object, const char* key) {
+        const std::string pattern = std::string("\"") + key + "\"";
+        const size_t at = object.find(pattern);
+        if (at == std::string::npos)
+        {
+            return 0;
+        }
+        const size_t colon = object.find(':', at + pattern.size());
+        if (colon == std::string::npos)
+        {
+            return 0;
+        }
+        return std::atoi(object.c_str() + colon + 1);
+    };
+    std::vector<SavedShell> rows;
+    size_t cursor = 0;
+    while (cursor < text.size())
+    {
+        const size_t open = text.find('{', cursor);
+        if (open == std::string::npos)
+        {
+            break;
+        }
+        const size_t close = text.find('}', open);
+        if (close == std::string::npos)
+        {
+            break;
+        }
+        const std::string object = text.substr(open, close - open + 1);
+        if (object.find("\"order\"") != std::string::npos && object.find("\"cwd\"") != std::string::npos)
+        {
+            SavedShell row;
+            row.cwd = jsonString(object, "cwd");
+            row.title = jsonString(object, "title");
+            row.agent = canonical(jsonString(object, "agent"));
+            row.agentSession = jsonString(object, "agentSession");
+            row.textFile = jsonString(object, "textFile");
+            row.order = numberField(object, "order");
+            row.rows = numberField(object, "rows");
+            row.cols = numberField(object, "cols");
+            if (row.rows <= 0)
+            {
+                row.rows = 24;
+            }
+            if (row.cols <= 0)
+            {
+                row.cols = 80;
+            }
+            row.front = object.find("\"front\": true") != std::string::npos;
+            if (!row.cwd.empty())
+            {
+                rows.push_back(std::move(row));
+            }
+        }
+        cursor = close + 1;
+    }
+    std::sort(rows.begin(), rows.end(), [](const SavedShell& a, const SavedShell& b) { return a.order < b.order; });
+    return rows;
+}
 
 std::string lowerCopy(std::string text)
 {
@@ -515,6 +622,131 @@ void rememberAgent(int aiPid)
     g_saved = next;
 }
 
+static bool restoreShellsJson(h4ck::IHarness* harness)
+{
+    const std::vector<SavedShell> shells = readShellsFile();
+    if (shells.empty())
+    {
+        return false;
+    }
+    int frontId = -1;
+  std::vector<std::pair<int, SavedShell>> opened;
+    for (const SavedShell& row : shells)
+    {
+        struct stat folder
+        {
+        };
+        if (::stat(row.cwd.c_str(), &folder) != 0 || S_ISDIR(folder.st_mode) == 0)
+        {
+            continue;
+        }
+        const int session = harness->spawnInRestore(nullptr, row.cwd.c_str());
+        if (session < 0)
+        {
+            continue;
+        }
+        if (row.rows > 0 && row.cols > 0)
+        {
+            harness->resize(session, row.rows, row.cols);
+        }
+        if (!row.textFile.empty())
+        {
+            const std::string text = readWhole(shareDir() + "/" + row.textFile);
+            if (!text.empty())
+            {
+                harness->primeSession(session, text.data(), static_cast<int>(text.size()));
+            }
+            else
+            {
+                harness->primeSession(session, nullptr, 0);
+            }
+        }
+        if (!row.agent.empty())
+        {
+            Record rec;
+            rec.agent = row.agent;
+            rec.cwd = row.cwd;
+            rec.session = row.agentSession;
+            const std::string line = resumeLine(rec);
+            if (!line.empty())
+            {
+                harness->writeBytes(session, line.data(), static_cast<int>(line.size()));
+            }
+        }
+        opened.emplace_back(session, row);
+        if (row.front)
+        {
+            frontId = session;
+        }
+    }
+    if (opened.empty())
+    {
+        return false;
+    }
+    if (frontId < 0)
+    {
+        frontId = opened.front().first;
+    }
+    harness->selectSession(frontId);
+    g_shellsJsonRestored = true;
+    h4ck::requestLayoutReapplyAfterShellRestore();
+    CARB_LOG_INFO("h4ck: restored %zu shells", opened.size());
+    return true;
+}
+
+h4ck::ShellSaveMeta shellMetaForSave(int sessionId, int shellPid)
+{
+    h4ck::ShellSaveMeta meta;
+    const std::string needle = "###h4ck-" + std::to_string(sessionId);
+    for (const auto& handle : omni::ui::Workspace::getWindows())
+    {
+        if (!handle)
+        {
+            continue;
+        }
+        const std::string title = handle->getTitle();
+        if (title.find(needle) == std::string::npos)
+        {
+            continue;
+        }
+        const size_t cut = title.find("###");
+        meta.title = cut == std::string::npos ? title : title.substr(0, cut);
+        break;
+    }
+    std::vector<int> pids;
+    collectPids(shellPid, pids, 0);
+    for (const int pid : pids)
+    {
+        const std::string agent = agentName(pid);
+        if (agent.empty())
+        {
+            continue;
+        }
+        meta.agent = agent;
+        meta.agentSession = sessionFromArgs(commandArgs(pid));
+        if (meta.agentSession.empty() && agent == "grok")
+        {
+            const std::string cwd = readLink("/proc/" + std::to_string(pid) + "/cwd");
+            meta.agentSession = grokSession(pids, cwd);
+        }
+        if (!meta.agentSession.empty() && !safeToken(meta.agentSession))
+        {
+            meta.agentSession.clear();
+        }
+        break;
+    }
+    return meta;
+}
+
+void installShellPersistence()
+{
+    auto* harness = carb::getCachedInterface<h4ck::IHarness>();
+    if (harness != nullptr && harness->setShellSaveMetaHook != nullptr)
+    {
+        harness->setShellSaveMetaHook(reinterpret_cast<void*>(shellMetaForSave));
+    }
+}
+
 void restoreLastAgent(h4ck::IHarness* harness)
 {
     if (g_restored || harness == nullptr || harness->sessionCount() > 0)
@@ -526,6 +758,10 @@ void restoreLastAgent(h4ck::IHarness* harness)
         return;
     }
     g_restored = true;
+    if (restoreShellsJson(harness))
+    {
+        return;
+    }
     loadOnce();
     if (g_saved.agent.empty() || g_saved.cwd.empty())
     {

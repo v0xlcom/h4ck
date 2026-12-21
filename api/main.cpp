@@ -17,8 +17,9 @@ void usage()
 {
     std::fprintf(stderr,
                  "usage: h4ck space list|create|rename|remove|select|status ...\n"
-                 "       h4ck session list|spawn|close|write|paste|resize|key|char|screen|cells|dirty|output|scrollback|select|selected|wait|wait-exit ...\n"
+                 "       h4ck session list|spawn|close|write|paste|resize|key|char|screen|cells|dirty|output|scrollback|select|selected|save|wait|wait-exit ...\n"
                  "       h4ck window list|show|hide|focus ...\n"
+                 "       h4ck browser open|status ...\n"
                  "Shell windows use the visible path (~ for $HOME, ~/… under it). Shared paths are #1, #2.\n"
                  "window show, hide, and focus use that visible title.\n"
                  "session spawn opens in the space folder. The Terminal + button copies the front shell's directory.\n"
@@ -181,6 +182,19 @@ std::string request(int argc, char** argv)
     if (group == "session" && action == "selected")
     {
         return "{\"op\":\"session.selected\"}\n";
+    }
+    if (group == "session" && action == "save")
+    {
+        return "{\"op\":\"session.save\"}\n";
+    }
+    if (group == "browser" && action == "open")
+    {
+        const char* url = argc >= 4 ? argv[3] : "";
+        return std::string("{\"op\":\"browser.open\",\"url\":\"") + jsonEscape(url) + "\"}\n";
+    }
+    if (group == "browser" && action == "status")
+    {
+        return "{\"op\":\"browser.status\"}\n";
     }
     return {};
 }

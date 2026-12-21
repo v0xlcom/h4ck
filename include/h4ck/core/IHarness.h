@@ -86,6 +86,28 @@ struct IHarness
 
     // Fills a view shifted linesUp rows above the live screen. Returns the scrollback length, or -1.
     int(CARB_ABI* copyViewport)(int session, int linesUp, Cell* cells, int rows, int cols);
+
+    // Milliseconds since the last write, key, character, mouse, or resize sent to this session, or -1.
+    int(CARB_ABI* sessionInputAgeMs)(int session);
+
+    // Scrollback plus live screen as UTF-8. Returns bytes written, or -1.
+    int(CARB_ABI* copySessionTranscript)(int session, char* out, int cap, int maxLines);
+
+    // Feeds bytes to the vterm only and ends a read hold from spawnInRestore. Returns 1 on success, -1 on error.
+    int(CARB_ABI* primeSession)(int session, const char* bytes, int len);
+
+    // Like spawnIn, but holds PTY reads until primeSession runs. For session restore.
+    int(CARB_ABI* spawnInRestore)(const char* spaceName, const char* folder);
+
+    // Writes shells.json and transcript files. Returns shell count, or -1.
+    int(CARB_ABI* saveShells)();
+
+    // The UI thread takes one posted browser command. Returns 1 when a command is waiting.
+    int(CARB_ABI* takeBrowserRequest)(char* action, int actionCap, char* url, int urlCap);
+    void(CARB_ABI* finishBrowserRequest)(const char* resultJson);
+
+    // Terminal registers the shells.json metadata hook. hook is a ShellSaveMetaFn.
+    void(CARB_ABI* setShellSaveMetaHook)(void* hook);
 };
 
 } // namespace h4ck

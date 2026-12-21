@@ -253,10 +253,13 @@ const char* kTools =
     "{\"name\":\"session_scrollback\",\"description\":\"Read scrollback\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"]}},"
     "{\"name\":\"session_select\",\"description\":\"Select a shell by id. The on-screen keyboard follows the front tab; this still selects that id\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"]}},"
     "{\"name\":\"session_selected\",\"description\":\"Selected shell id\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
+    "{\"name\":\"session_save\",\"description\":\"Write shells.json and transcript files for every open shell\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
     "{\"name\":\"window_list\",\"description\":\"List windows. A shell title is the visible path (~ or ~/…), with #1 and #2 when that path is shared\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
     "{\"name\":\"window_show\",\"description\":\"Show a window by its visible title\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"}},\"required\":[\"title\"]}},"
     "{\"name\":\"window_hide\",\"description\":\"Hide a window by its visible title\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"}},\"required\":[\"title\"]}},"
-    "{\"name\":\"window_focus\",\"description\":\"Focus a window by its visible title, such as ~ or ~ #2\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"}},\"required\":[\"title\"]}}"
+    "{\"name\":\"window_focus\",\"description\":\"Focus a window by its visible title, such as ~ or ~ #2\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"}},\"required\":[\"title\"]}},"
+    "{\"name\":\"browser_open\",\"description\":\"Show the Browser window and open a URL\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"}}}},"
+    "{\"name\":\"browser_status\",\"description\":\"Browser display, process ids, and size\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"
     "]";
 
 std::string callTool(const std::string& name, const std::string& args)
@@ -375,6 +378,10 @@ std::string callTool(const std::string& name, const std::string& args)
     {
         cmd = { "session", "selected" };
     }
+    else if (name == "session_save")
+    {
+        cmd = { "session", "save" };
+    }
     else if (name == "window_list")
     {
         cmd = { "window", "list" };
@@ -383,6 +390,14 @@ std::string callTool(const std::string& name, const std::string& args)
     {
         const char* action = name.c_str() + 7;
         cmd = { "window", action, field(args, "title") };
+    }
+    else if (name == "browser_open")
+    {
+        cmd = { "browser", "open", field(args, "url") };
+    }
+    else if (name == "browser_status")
+    {
+        cmd = { "browser", "status" };
     }
     else
     {

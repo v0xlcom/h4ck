@@ -39,6 +39,7 @@ stdbuf -oL -eL "${REL}/kit/kit" "${ROOT}/source/apps/h4ck.app.kit" \
   --/renderer/multiGpu/autoEnable=false \
   --/renderer/multiGpu/maxGpuCount=1 \
   --/log/flushStandardStreamOutput=1 \
+  --/crashreporter/preserveDump=true \
   "$@" 2>&1 | tee -a "${LOG}"
 status=${PIPESTATUS[0]}
 set +o pipefail

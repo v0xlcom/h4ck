@@ -12,3 +12,6 @@ void rememberAgent(int aiPid);
 
 // When no shell is open, start the last saved CLI again in its directory.
 void restoreLastAgent(h4ck::IHarness* harness);
+
+// Hooks shell metadata for shells.json and restores all shells on launch.
+void installShellPersistence();

@@ -89,6 +89,11 @@ void readMaster(Session& session)
         const ssize_t n = ::read(session.master, buffer, sizeof buffer);
         if (n > 0)
         {
+            if (session.holdReads)
+            {
+                session.heldInput.insert(session.heldInput.end(), buffer, buffer + n);
+                continue;
+            }
             vterm_input_write(session.vt, buffer, static_cast<size_t>(n));
             noteVisibleOutput(session);
             continue;
@@ -393,6 +398,7 @@ void run(Harness& state, Cmd& cmd)
             session.pidfd = pidfd;
             session.pid = pid;
             session.alive = true;
+            session.holdReads = cmd.a != 0;
             setupScreen(session);
             epoll_event masterEvent{};
             masterEvent.data.fd = master;
@@ -485,6 +491,7 @@ void run(Harness& state, Cmd& cmd)
             {
                 break;
             }
+            touchInput(*session);
             session->writeQueue.insert(session->writeQueue.end(), cmd.text.begin(), cmd.text.end());
             flushWrites(state, *session);
             cmd.ok = true;
@@ -497,6 +504,7 @@ void run(Harness& state, Cmd& cmd)
             {
                 break;
             }
+            touchInput(*session);
             session->rows = cmd.a;
             session->cols = cmd.b;
             vterm_set_size(session->vt, session->rows, session->cols);
@@ -517,6 +525,7 @@ void run(Harness& state, Cmd& cmd)
             {
                 break;
             }
+            touchInput(*session);
             vterm_keyboard_key(session->vt, static_cast<VTermKey>(cmd.a), static_cast<VTermModifier>(cmd.b));
             flushWrites(state, *session);
             cmd.ok = true;
@@ -529,6 +538,7 @@ void run(Harness& state, Cmd& cmd)
             {
                 break;
             }
+            touchInput(*session);
             vterm_keyboard_unichar(session->vt, cmd.codepoint, static_cast<VTermModifier>(cmd.a));
             flushWrites(state, *session);
             cmd.ok = true;
@@ -723,6 +733,7 @@ void run(Harness& state, Cmd& cmd)
             }
             const int button = static_cast<int>(cmd.codepoint & 0xffu);
             const auto mods = static_cast<VTermModifier>((cmd.codepoint >> 8) & 0xffu);
+            touchInput(*session);
             const size_t before = session->writeQueue.size();
             vterm_mouse_move(session->vt, row, col, mods);
             if (button > 0)
@@ -799,6 +810,73 @@ void run(Harness& state, Cmd& cmd)
                 }
             }
             cmd.ok = true;
+            break;
+        }
+        case Op::InputAge:
+        {
+            Session* session = findSession(state, cmd.session);
+            if (session == nullptr)
+            {
+                break;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (session->lastInput.time_since_epoch().count() == 0)
+            {
+                cmd.result = -1;
+            }
+            else
+            {
+                cmd.result = static_cast<int>(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(now - session->lastInput).count());
+            }
+            cmd.ok = true;
+            break;
+        }
+        case Op::Transcript:
+        {
+            Session* session = findSession(state, cmd.session);
+            if (session == nullptr || cmd.out == nullptr || cmd.outCap <= 0)
+            {
+                break;
+            }
+            const std::string text = sessionTranscript(*session, cmd.a > 0 ? cmd.a : 2000);
+            const size_t n = std::min(text.size(), static_cast<size_t>(cmd.outCap - 1));
+            std::memcpy(cmd.out, text.data(), n);
+            cmd.out[n] = '\0';
+            cmd.result = static_cast<int>(n);
+            cmd.ok = true;
+            break;
+        }
+        case Op::Prime:
+        {
+            Session* session = findSession(state, cmd.session);
+            if (session == nullptr || session->vt == nullptr)
+            {
+                break;
+            }
+            constexpr size_t kPrimeCap = 512u * 1024u;
+            if (cmd.text.size() > 0)
+            {
+                const size_t n = std::min(cmd.text.size(), kPrimeCap);
+                vterm_input_write(session->vt, cmd.text.data(), n);
+            }
+            if (!session->heldInput.empty())
+            {
+                vterm_input_write(session->vt, session->heldInput.data(), session->heldInput.size());
+                session->heldInput.clear();
+            }
+            vterm_input_write(session->vt, "\r\n", 2);
+            session->holdReads = false;
+            noteVisibleOutput(*session);
+            session->dirty.assign(static_cast<size_t>(session->rows), 1);
+            cmd.result = 1;
+            cmd.ok = true;
+            break;
+        }
+        case Op::SaveShells:
+        {
+            cmd.ok = saveShellsFile(state);
+            cmd.result = cmd.ok ? static_cast<int>(state.sessionOrder.size()) : -1;
             break;
         }
         case Op::Save:

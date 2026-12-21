@@ -10,7 +10,7 @@
 
 [package]
 title = "h4ck Terminal"
-version = "0.1.0"  # Semantic Versioning is used: https://semver.org/
+version = "0.2.0"  # Semantic Versioning is used: https://semver.org/
 description = "Simple example of an extension that loads a C++ plugin."
 category = "Example"  # How to categorize this in the Extension Manager
 changelog = "docs/CHANGELOG.md"

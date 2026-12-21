@@ -1,5 +1,7 @@
 #include "state.h"
 
+#include <h4ck/core/shell_persist.h>
+
 #include <carb/PluginUtils.h>
 #include <carb/logging/Log.h>
 
@@ -284,5 +286,49 @@ void fillInterface(h4ck::IHarness& iface)
         cmd.cells = cells;
         h4ck::submit(cmd);
         return cmd.ok ? cmd.result : -1;
+    };
+    iface.sessionInputAgeMs = [](int session) {
+        Cmd cmd{ Op::InputAge };
+        cmd.session = session;
+        h4ck::submit(cmd);
+        return cmd.ok ? cmd.result : -1;
+    };
+    iface.copySessionTranscript = [](int session, char* out, int cap, int maxLines) {
+        Cmd cmd{ Op::Transcript };
+        cmd.session = session;
+        cmd.out = out;
+        cmd.outCap = cap;
+        cmd.a = maxLines;
+        h4ck::submit(cmd);
+        return cmd.ok ? cmd.result : -1;
+    };
+    iface.primeSession = [](int session, const char* bytes, int len) {
+        Cmd cmd{ Op::Prime };
+        cmd.session = session;
+        if (bytes != nullptr && len > 0)
+        {
+            cmd.text.assign(bytes, static_cast<size_t>(len));
+        }
+        h4ck::submit(cmd);
+        return cmd.ok ? cmd.result : -1;
+    };
+    iface.spawnInRestore = [](const char* spaceName, const char* folder) {
+        Cmd cmd{ Op::Spawn };
+        cmd.text = spaceName != nullptr ? spaceName : "";
+        cmd.text2 = folder != nullptr ? folder : "";
+        cmd.a = 1;
+        return h4ck::submit(cmd);
+    };
+    iface.saveShells = []() {
+        Cmd cmd{ Op::SaveShells };
+        h4ck::submit(cmd);
+        return cmd.ok ? cmd.result : -1;
+    };
+    iface.takeBrowserRequest = [](char* action, int actionCap, char* url, int urlCap) {
+        return h4ck::takeBrowserRequest(action, actionCap, url, urlCap);
+    };
+    iface.finishBrowserRequest = [](const char* resultJson) { h4ck::finishBrowserRequest(resultJson); };
+    iface.setShellSaveMetaHook = [](void* hook) {
+        h4ck::setShellSaveMeta(reinterpret_cast<h4ck::ShellSaveMetaFn>(hook));
     };
 }

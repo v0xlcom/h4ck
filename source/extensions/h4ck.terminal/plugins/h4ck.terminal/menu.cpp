@@ -1,5 +1,7 @@
 #include "menu.h"
 
+#include <h4ck/core/IHarness.h>
+
 #include <carb/Framework.h>
 #include <carb/dictionary/IDictionary.h>
 #include <carb/dictionary/ISerializer.h>
@@ -23,6 +25,7 @@
 #include <omni/ui/Window.h>
 #include <omni/ui/Workspace.h>
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -106,6 +109,7 @@ bool positionFromName(const char* name, omni::ui::WindowHandle::DockPosition& po
     return false;
 }
 
+constexpr const char* kReapplyAfterShellRestore = "/exts/h4ck/layout/reapplyAfterShellRestore";
 constexpr const char* kLayoutReady = "/exts/h4ck/layout/ready";
 constexpr const char* kHasTerminal = "/exts/h4ck/layout/hasTerminal";
 constexpr const char* kTerminalDocked = "/exts/h4ck/layout/terminalDocked";
@@ -185,8 +189,27 @@ std::shared_ptr<omni::ui::Window> asWindow(const std::shared_ptr<omni::ui::Windo
 
 bool reservedWindow(const std::string& title)
 {
-    return title.empty() || title == "DockSpace" || title == "Terminal" || title == "Console" || title == "h4ck" ||
-           title.rfind("Debug", 0) == 0;
+    return title.empty() || title == "DockSpace" || title == "Terminal" || title == "Console" || title == "Browser" ||
+           title == "h4ck" || title.rfind("Debug", 0) == 0;
+}
+
+void dockExtraShellTabs(const std::shared_ptr<omni::ui::WindowHandle>& anchor)
+{
+    if (!anchor)
+    {
+        return;
+    }
+    for (const auto& handle : omni::ui::Workspace::getWindows())
+    {
+        if (!handle || handle == anchor || reservedWindow(handle->getTitle()))
+        {
+            continue;
+        }
+        if (handle->getDockId() != anchor->getDockId())
+        {
+            handle->dockIn(anchor, omni::ui::WindowHandle::DockPosition::eSame, 0.5f);
+        }
+    }
 }
 
 std::shared_ptr<omni::ui::WindowHandle> findShellWindow()
@@ -286,7 +309,9 @@ bool findSplit(uint32_t moved, uint32_t other, omni::ui::WindowHandle::DockPosit
 }
 
 bool saveLayoutFile(bool announce = true);
+bool applyLayoutFile();
 void autosaveLayout();
+void autosaveShells();
 void reloadApp();
 void dockConsole();
 
@@ -524,6 +549,11 @@ bool saveLayoutFile(bool announce)
             }
         }
     }
+    auto browser = omni::ui::Workspace::getWindow("Browser");
+    if (browser)
+    {
+        writePane(dict, root, "browser", capturePane(browser));
+    }
     publishLayout(terminal != nullptr, terminalDocked, terminalRatio, terminalPosition, tx, ty, tw, th, console != nullptr,
                   consoleDocked, consoleRatio, consolePosition, cx, cy, cw, ch);
     const char* text = serializer->createStringBufferFromDictionary(root, carb::dictionary::SerializerOptions(0));
@@ -554,6 +584,24 @@ bool saveLayoutFile(bool announce)
         CARB_LOG_INFO("h4ck layout: saved %s", path.c_str());
     }
     return ok;
+}
+
+h4ck::IHarness* g_menuHarness = nullptr;
+
+void autosaveShells()
+{
+    if (g_menuHarness == nullptr || g_menuHarness->sessionCount() <= 0)
+    {
+        return;
+    }
+    static auto last = std::chrono::steady_clock::now();
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last < std::chrono::seconds(30))
+    {
+        return;
+    }
+    last = now;
+    g_menuHarness->saveShells();
 }
 
 void autosaveLayout()
@@ -594,6 +642,42 @@ void autosaveLayout()
     }
 }
 
+void tryReapplyLayoutAfterShellRestore()
+{
+    auto* settings = carb::getCachedInterface<carb::settings::ISettings>();
+    if (settings == nullptr || !settings->getAsBool(kReapplyAfterShellRestore))
+    {
+        return;
+    }
+    auto spaces = omni::ui::Workspace::getWindow("Terminal");
+    auto shell = findShellWindow();
+    if (!spaces || !shell || !spaces->isDocked() || !shell->isDocked())
+    {
+        return;
+    }
+    static int stable = 0;
+    char signature[160];
+    std::snprintf(signature, sizeof signature, "%u:%u:%.0f:%.0f", spaces->getDockId(), shell->getDockId(),
+                  shell->getWidth(), shell->getHeight());
+    static std::string pending;
+    if (pending != signature)
+    {
+        pending = signature;
+        stable = 0;
+        return;
+    }
+    if (++stable < 30)
+    {
+        return;
+    }
+    if (applyLayoutFile())
+    {
+        settings->setBool(kReapplyAfterShellRestore, false);
+        pending.clear();
+        stable = 0;
+    }
+}
+
 bool applyLayoutFile()
 {
     auto spaces = omni::ui::Workspace::getWindow("Terminal");
@@ -628,9 +712,11 @@ bool applyLayoutFile()
     Pane spacesPane;
     Pane terminalPane;
     Pane consolePane;
+    Pane browserPane;
     const bool spacesOk = readPane(dict, root, "terminals", spacesPane) || readPane(dict, root, "spaces", spacesPane);
     const bool terminalOk = readPane(dict, root, "terminal", terminalPane);
     const bool consoleOk = readPane(dict, root, "console", consolePane);
+    const bool browserOk = readPane(dict, root, "browser", browserPane);
     const bool panes = spacesOk;
     bool tabs = false;
     readBool(dict, root, "tabs", tabs);
@@ -680,6 +766,7 @@ bool applyLayoutFile()
         terminal->dockIn(spaces, omni::ui::WindowHandle::DockPosition::eSame, 0.5f);
         spaces->setDockOrder(spacesPane.dockOrder);
         terminal->setDockOrder(terminalPane.dockOrder);
+        dockExtraShellTabs(terminal);
     }
     else if (spacesPane.docked && placeTerminal && terminalPane.docked && hasSplit)
     {
@@ -732,6 +819,19 @@ bool applyLayoutFile()
             }
         }
         showPane("Console", consolePane, console);
+    }
+    auto browser = omni::ui::Workspace::getWindow("Browser");
+    if (browser && browserOk)
+    {
+        if (browserPane.docked)
+        {
+            browser->dockIn(spaces, omni::ui::WindowHandle::DockPosition::eSame, 0.5f);
+        }
+        else
+        {
+            placeFloating(browser, browserPane);
+        }
+        showPane("Browser", browserPane, browser);
     }
     return true;
 }
@@ -1162,6 +1262,8 @@ void tickLayout()
         hideMenuChrome();
         logMenuOnce();
         autosaveLayout();
+        autosaveShells();
+        tryReapplyLayoutAfterShellRestore();
     }
     else
     {
@@ -1184,7 +1286,7 @@ bool layoutFileExists()
 
 void installAppMenu(IHarness* harness)
 {
-    (void)harness;
+    g_menuHarness = harness;
     auto* dispatcher = carb::getCachedInterface<carb::eventdispatcher::IEventDispatcher>();
     if (dispatcher != nullptr)
     {
@@ -1200,6 +1302,20 @@ void removeAppMenu()
     {
         g_menuWindow->destroy();
         g_menuWindow.reset();
+    }
+}
+
+void saveDefaultLayout()
+{
+    saveLayoutFile(false);
+}
+
+void requestLayoutReapplyAfterShellRestore()
+{
+    auto* settings = carb::getCachedInterface<carb::settings::ISettings>();
+    if (settings != nullptr)
+    {
+        settings->setBool(kReapplyAfterShellRestore, true);
     }
 }
 
