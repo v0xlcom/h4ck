@@ -25,6 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Fixed
 
+- A `browser open` sent right after the one that started the browser was lost. Starting the browser now returns once its window is drawn.
 - The `h4ck` command took modifier names such as `ctrl` as no modifier and reported success. It now accepts names and rejects anything else.
 - `h4ck-mcp` turned `\n` into the letter `n`, and it, the `h4ck` command and the socket dropped Tab, Esc, Ctrl-C and other control characters.
 - Segfault a few seconds into a launch when an earlier crash had left an unsent dump: the app now sets `/crashreporter/skipOldDumpUpload`.

@@ -409,13 +409,130 @@ int report(const std::string& response)
     return okResponse(response) ? 0 : 1;
 }
 
+long long nowMillis()
+{
+    timespec now{};
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return static_cast<long long>(now.tv_sec) * 1000 + now.tv_nsec / 1000000;
+}
+
+bool readPng(const std::string& path, std::vector<unsigned char>& rgb, int& width, int& height)
+{
+    png_image png{};
+    png.version = PNG_IMAGE_VERSION;
+    if (png_image_begin_read_from_file(&png, path.c_str()) == 0)
+    {
+        return false;
+    }
+    png.format = PNG_FORMAT_RGB;
+    rgb.resize(PNG_IMAGE_SIZE(png));
+    width = static_cast<int>(png.width);
+    height = static_cast<int>(png.height);
+    const bool good = png_image_finish_read(&png, nullptr, rgb.data(), 0, nullptr) != 0;
+    png_image_free(&png);
+    return good;
+}
+
+struct Watch
+{
+    std::string shot; // the last screenshot reply, or the error
+    bool settled = false;
+    bool drawn = false; // something other than one flat colour is on the display
+    long long waited = 0;
+};
+
+// Take screenshots until the display has held still for `quiet` ms, or for `millis` ms. A blinking
+// caret changes fewer pixels than the limit; video and animation never settle and end at the timeout.
+// With needDrawn, a flat display does not count as still: no window is on it yet.
+Watch watchBrowser(int millis, int quiet, bool needDrawn)
+{
+    const size_t kCaretPixels = 100;
+    const long long start = nowMillis();
+    long long still = start;
+    std::vector<unsigned char> last;
+    int lastWidth = 0;
+    Watch watch;
+    while (true)
+    {
+        watch.shot = exchange("{\"op\":\"browser.screenshot\"}\n");
+        if (!okResponse(watch.shot))
+        {
+            return watch;
+        }
+        const size_t at = watch.shot.find("\"path\":\"");
+        const size_t end = at == std::string::npos ? at : watch.shot.find('"', at + 8);
+        std::vector<unsigned char> rgb;
+        int width = 0;
+        int height = 0;
+        if (end == std::string::npos || !readPng(watch.shot.substr(at + 8, end - at - 8), rgb, width, height))
+        {
+            watch.shot = "{\"ok\":false,\"error\":\"cannot read screenshot\"}\n";
+            return watch;
+        }
+        const long long now = nowMillis();
+        size_t changed = 0;
+        const bool sameSize = rgb.size() == last.size() && width == lastWidth;
+        for (size_t i = 0; sameSize && i < rgb.size(); i += 3)
+        {
+            changed += std::memcmp(&rgb[i], &last[i], 3) != 0 ? 1 : 0;
+        }
+        watch.drawn = false;
+        for (size_t i = 3; !watch.drawn && i < rgb.size(); i += 3)
+        {
+            watch.drawn = std::memcmp(&rgb[i], rgb.data(), 3) != 0;
+        }
+        if (!sameSize || changed > kCaretPixels || (needDrawn && !watch.drawn))
+        {
+            still = now;
+        }
+        watch.settled = now - still >= quiet;
+        watch.waited = now - start;
+        if (watch.settled || watch.waited >= millis)
+        {
+            return watch;
+        }
+        last.swap(rgb);
+        lastWidth = width;
+        usleep(300000);
+    }
+}
+
+int waitBrowser(int millis, int quiet)
+{
+    const Watch watch = watchBrowser(millis, quiet, false);
+    if (!okResponse(watch.shot))
+    {
+        return report(watch.shot);
+    }
+    // The screenshot's own reply, with the outcome added after its "ok".
+    std::string reply = watch.shot;
+    reply.insert(reply.find("\"ok\":true") + 9, std::string(",\"settled\":") + (watch.settled ? "true" : "false") +
+                                                    ",\"waited\":" + std::to_string(watch.waited));
+    return report(reply);
+}
+
 // Open a URL in the tab in front, through the address bar. A second launch of the browser would add a tab.
 int openBrowser(const std::string& url, bool newTab)
 {
     const std::string open = "{\"op\":\"browser.open\",\"url\":\"" + jsonEscape(url) + "\"}\n";
     const std::string status = exchange("{\"op\":\"browser.status\"}\n");
     const bool running = okResponse(status) && status.find("\"browser\":-1") == std::string::npos;
-    if (newTab || url.empty() || !running)
+    if (!running)
+    {
+        // The process exists before its window does, and an open sent in between types into nothing.
+        const std::string started = exchange(open);
+        if (!okResponse(started))
+        {
+            return report(started);
+        }
+        const Watch watch = watchBrowser(20000, 1500, true);
+        if (!okResponse(watch.shot))
+        {
+            return report(watch.shot);
+        }
+        return report(watch.drawn ? started : "{\"ok\":false,\"error\":\"browser window did not appear\"}\n");
+    }
+    if (newTab || url.empty())
     {
         return report(exchange(open));
     }
@@ -449,81 +566,6 @@ int openBrowser(const std::string& url, bool newTab)
         reply = exchange("{\"op\":\"browser.press\",\"mods\":0,\"keyName\":\"enter\"}\n");
     }
     return report(okResponse(reply) ? shown : reply);
-}
-
-long long nowMillis()
-{
-    timespec now{};
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return static_cast<long long>(now.tv_sec) * 1000 + now.tv_nsec / 1000000;
-}
-
-bool readPng(const std::string& path, std::vector<unsigned char>& rgb, int& width, int& height)
-{
-    png_image png{};
-    png.version = PNG_IMAGE_VERSION;
-    if (png_image_begin_read_from_file(&png, path.c_str()) == 0)
-    {
-        return false;
-    }
-    png.format = PNG_FORMAT_RGB;
-    rgb.resize(PNG_IMAGE_SIZE(png));
-    width = static_cast<int>(png.width);
-    height = static_cast<int>(png.height);
-    const bool good = png_image_finish_read(&png, nullptr, rgb.data(), 0, nullptr) != 0;
-    png_image_free(&png);
-    return good;
-}
-
-// Take screenshots until the page has held still for `quiet` ms. A blinking caret changes
-// fewer pixels than the limit; video and animation never settle and end at the timeout.
-int waitBrowser(int millis, int quiet)
-{
-    const size_t kCaretPixels = 100;
-    const long long start = nowMillis();
-    long long still = start;
-    std::vector<unsigned char> last;
-    int lastWidth = 0;
-    while (true)
-    {
-        const std::string shot = exchange("{\"op\":\"browser.screenshot\"}\n");
-        if (!okResponse(shot))
-        {
-            return report(shot);
-        }
-        const size_t at = shot.find("\"path\":\"");
-        const size_t end = at == std::string::npos ? at : shot.find('"', at + 8);
-        std::vector<unsigned char> rgb;
-        int width = 0;
-        int height = 0;
-        if (end == std::string::npos || !readPng(shot.substr(at + 8, end - at - 8), rgb, width, height))
-        {
-            return report("{\"ok\":false,\"error\":\"cannot read screenshot\"}\n");
-        }
-        const long long now = nowMillis();
-        size_t changed = 0;
-        const bool sameSize = rgb.size() == last.size() && width == lastWidth;
-        for (size_t i = 0; sameSize && i < rgb.size(); i += 3)
-        {
-            changed += std::memcmp(&rgb[i], &last[i], 3) != 0 ? 1 : 0;
-        }
-        if (!sameSize || changed > kCaretPixels)
-        {
-            still = now;
-        }
-        const bool settled = now - still >= quiet;
-        if (settled || now - start >= millis)
-        {
-            // The screenshot's own reply, with the outcome added after its "ok".
-            std::string reply = shot;
-            reply.insert(reply.find("\"ok\":true") + 9, std::string(",\"settled\":") + (settled ? "true" : "false") +
-                                                            ",\"waited\":" + std::to_string(now - start));
-            return report(reply);
-        }
-        last.swap(rgb);
-        lastWidth = width;
-        usleep(300000);
-    }
 }
 
 } // namespace

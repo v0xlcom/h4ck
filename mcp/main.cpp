@@ -384,7 +384,7 @@ const std::vector<Tool>& tools()
         { "window_show", "window show", "Show a window, such as Terminal, Browser or Console", { kTitle } },
         { "window_hide", "window hide", "Hide a window; a hidden shell keeps running", { kTitle } },
         { "window_focus", "window focus", "Show a window and bring it to the front", { kTitle } },
-        { "browser_open", "browser open", "Show the Browser window and open a URL in the tab in front. Returns before the page has loaded: call browser_wait next",
+        { "browser_open", "browser open", "Show the Browser window and open a URL in the tab in front. Returns before the page has loaded: call browser_wait next. Starting the browser takes a few seconds longer, until its window is drawn",
           { { "url", "string", false, "", "URL" }, { "new_tab", "boolean", false, "false", "Open a new tab instead" } } },
         { "browser_status", "browser status", "Browser display, process ids and size", {} },
         { "browser_screenshot", "browser screenshot", "The Browser page as an image, also saved as a PNG whose path is returned. Each call overwrites the last", {} },
