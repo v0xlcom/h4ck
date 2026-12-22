@@ -24,6 +24,7 @@ repository = "https://github.com/NVIDIA-Omniverse/kit-app-template"  # URL of th
 [dependencies]
 "omni.ui" = {}
 "h4ck.core" = {}
+"h4ck.browser" = {}
 
 
 [settings]

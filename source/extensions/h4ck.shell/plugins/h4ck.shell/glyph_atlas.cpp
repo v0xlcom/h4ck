@@ -36,6 +36,7 @@ struct Atlas
 };
 
 Atlas g_atlas;
+int g_atlasUsers = 0;
 
 void putPixel(int x, int y, unsigned char r, unsigned char g, unsigned char b)
 {
@@ -147,6 +148,7 @@ bool atlasStart()
 {
     if (g_atlas.library != nullptr)
     {
+        ++g_atlasUsers;
         return true;
     }
     if (FT_Init_FreeType(&g_atlas.library) != 0)
@@ -183,11 +185,20 @@ bool atlasStart()
     {
         return false;
     }
+    g_atlasUsers = 1;
     return true;
 }
 
 void atlasStop()
 {
+    if (g_atlasUsers > 0)
+    {
+        --g_atlasUsers;
+    }
+    if (g_atlasUsers > 0)
+    {
+        return;
+    }
     if (g_atlas.device != nullptr)
     {
         cudaFree(g_atlas.device);
@@ -206,6 +217,7 @@ void atlasStop()
         FT_Done_FreeType(g_atlas.library);
     }
     g_atlas = Atlas{};
+    g_atlasUsers = 0;
 }
 
 int atlasCellWidth()

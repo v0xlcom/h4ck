@@ -27,6 +27,7 @@ project "h4ck_api"
     files { "api/main.cpp" }
     targetdir "%{root}/_build/linux-x86_64/release"
     targetname "h4ck"
+    links { "png" }
     exceptionhandling "Off"
     rtti "Off"
 

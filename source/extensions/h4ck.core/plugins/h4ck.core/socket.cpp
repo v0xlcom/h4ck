@@ -12,6 +12,7 @@
 #include <thread>
 #include <vector>
 
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -43,6 +44,12 @@ std::string jsonEscape(const std::string& text)
         {
             out.push_back(static_cast<char>(c));
         }
+        else
+        {
+            char code[8];
+            std::snprintf(code, sizeof code, "\\u%04x", c);
+            out += code;
+        }
     }
     return out;
 }
@@ -71,7 +78,14 @@ std::string field(const std::string& json, const char* key)
         if (json[i] == '\\' && i + 1 < json.size())
         {
             const char next = json[++i];
-            value.push_back(next == 'n' ? '\n' : next);
+            // The h4ck command writes other control characters as \u00XX.
+            if (next == 'u' && i + 4 < json.size())
+            {
+                value.push_back(static_cast<char>(std::strtol(json.substr(i + 1, 4).c_str(), nullptr, 16)));
+                i += 4;
+                continue;
+            }
+            value.push_back(next == 'n' ? '\n' : next == 't' ? '\t' : next == 'r' ? '\r' : next);
             continue;
         }
         if (json[i] == '"')
@@ -280,6 +294,7 @@ std::string handle(const std::string& json)
     {
         Cmd cmd{ Op::Spawn };
         cmd.text = field(json, "space");
+        cmd.text2 = field(json, "folder");
         const int id = submit(cmd);
         if (id < 0)
         {
@@ -328,6 +343,39 @@ std::string handle(const std::string& json)
         cmd.a = fieldInt(json, "mods", 0);
         submit(cmd);
         return cmd.ok ? "{\"ok\":true}\n" : fail("char failed");
+    }
+    if (op == "session.cwd")
+    {
+        char path[4096] = {};
+        Cmd cmd{ Op::Cwd };
+        cmd.session = fieldInt(json, "id", -1);
+        cmd.out = path;
+        cmd.outCap = static_cast<int>(sizeof path);
+        submit(cmd);
+        if (!cmd.ok)
+        {
+            return fail("dead session");
+        }
+        return std::string("{\"ok\":true,\"cwd\":\"") + jsonEscape(path) + "\"}\n";
+    }
+    if (op == "session.mouse")
+    {
+        Cmd cmd{ Op::Mouse };
+        cmd.session = fieldInt(json, "id", -1);
+        cmd.a = fieldInt(json, "row", 0);
+        cmd.b = fieldInt(json, "col", 0);
+        cmd.codepoint = static_cast<uint32_t>((fieldInt(json, "button", 0) & 0xff) | ((fieldInt(json, "mods", 0) & 0xff) << 8));
+        submit(cmd);
+        if (!cmd.ok)
+        {
+            return fail("dead session");
+        }
+        return std::string("{\"ok\":true,\"tracked\":") + (cmd.result != 0 ? "true" : "false") + "}\n";
+    }
+    if (op == "app.quit" || op == "app.reload" || op == "layout.save" || op == "console.read" || op == "console.copy" ||
+        op == "console.clear")
+    {
+        return waitWindowRequest(op, "");
     }
     if (op == "session.select")
     {
@@ -462,7 +510,37 @@ std::string handle(const std::string& json)
     }
     if (op == "browser.open")
     {
-        return waitBrowserRequest("open", field(json, "url"));
+        const std::string url = field(json, "url");
+        // The browser would read a leading dash as one of its own options.
+        if (!url.empty() && url[0] == '-')
+        {
+            return fail("bad url");
+        }
+        return waitBrowserRequest("open", url);
+    }
+    // The UI thread takes one string of up to 2047 bytes with each browser command.
+    if (op == "browser.screenshot")
+    {
+        return waitBrowserRequest("screenshot", "");
+    }
+    if (op == "browser.mouse")
+    {
+        return waitBrowserRequest("mouse", std::to_string(fieldInt(json, "button", 0)) + " " +
+                                               std::to_string(fieldInt(json, "x", -1)) + " " +
+                                               std::to_string(fieldInt(json, "y", -1)));
+    }
+    if (op == "browser.type")
+    {
+        const std::string text = field(json, "text");
+        if (text.size() > 2000)
+        {
+            return fail("text is longer than 2000 bytes");
+        }
+        return waitBrowserRequest("type", text);
+    }
+    if (op == "browser.press")
+    {
+        return waitBrowserRequest("press", std::to_string(fieldInt(json, "mods", 0)) + " " + field(json, "keyName"));
     }
     if (op == "browser.status")
     {
@@ -642,6 +720,11 @@ void startSocket()
     if (g_listen < 0)
     {
         return;
+    }
+    const int cloexec = fcntl(g_listen, F_GETFD);
+    if (cloexec >= 0)
+    {
+        fcntl(g_listen, F_SETFD, cloexec | FD_CLOEXEC);
     }
     sockaddr_un address{};
     address.sun_family = AF_UNIX;

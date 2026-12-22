@@ -8,6 +8,7 @@ keywords = ["app"]
 "omni.kit.uiapp" = {}
 "omni.kit.loop-default" = {}
 "omni.kit.window.console" = {}
+"omni.kit.quicklayout" = { order = 1000 }
 "h4ck.console" = {}
 "h4ck.core" = {}
 "h4ck.browser" = {}
@@ -20,6 +21,13 @@ fastShutdown = false
 runLoops.main.rateLimitEnabled = true
 runLoops.main.rateLimitFrequency = 60
 runLoops.main.rateLimitUsePrecisionSleep = true
+
+# Uploading a dump left by an earlier crash segfaults Kit a few seconds into the next launch.
+# A terminal's minidump can hold shell text. Dumps stay on this machine.
+[settings.crashreporter]
+skipOldDumpUpload = true
+url = ""
+gatherUserStory = false
 
 [settings.app.renderer]
 multiGpu.enabled = false

@@ -585,6 +585,10 @@ private:
                 it->window->destroy();
                 m_suppressClose = false;
             }
+            if (m_presenter == it->presenter)
+            {
+                m_presenter = nullptr;
+            }
             h4ck::presenterDestroy(it->presenter);
             if (m_session == it->session)
             {
@@ -615,18 +619,9 @@ private:
         {
             return true;
         }
-        const uint32_t dockId = pane.window->getDockId();
-        for (const auto& other : m_panes)
-        {
-            if (other.session != pane.session && other.window && other.window->isDocked() &&
-                other.window->getDockId() == dockId && other.window->isSelectedInDock())
-            {
-                return false;
-            }
-        }
-        const std::vector<std::shared_ptr<omni::ui::WindowHandle>> windows = omni::ui::Workspace::getDockedWindows(dockId);
-        const uint32_t index = omni::ui::Workspace::getSelectedWindowIndex(dockId);
-        return index < windows.size() && windows[index] && windows[index]->getTitle() == pane.window->getTitle();
+        // Kit's getSelectedWindowIndex() reads the dock tab bar with no null
+        // check. After layout restore that pointer can be garbage and crash.
+        return pane.window->getFocused();
     }
 
     int frontSession() const
@@ -1428,36 +1423,6 @@ private:
         return dock != 0 && dock != spaces->getDockId();
     }
 
-    bool savedDockPosition(const char* name, omni::ui::WindowHandle::DockPosition& position) const
-    {
-        using DockPosition = omni::ui::WindowHandle::DockPosition;
-        if (name == nullptr)
-        {
-            return false;
-        }
-        if (std::strcmp(name, "left") == 0)
-        {
-            position = DockPosition::eLeft;
-            return true;
-        }
-        if (std::strcmp(name, "right") == 0)
-        {
-            position = DockPosition::eRight;
-            return true;
-        }
-        if (std::strcmp(name, "top") == 0)
-        {
-            position = DockPosition::eTop;
-            return true;
-        }
-        if (std::strcmp(name, "bottom") == 0)
-        {
-            position = DockPosition::eBottom;
-            return true;
-        }
-        return false;
-    }
-
     bool menuHoldsTheTop() const
     {
         auto menu = omni::ui::Workspace::getWindow("h4ck");
@@ -1487,37 +1452,7 @@ private:
         {
             return true;
         }
-        float ratio = 0.78f;
-        omni::ui::WindowHandle::DockPosition position = omni::ui::WindowHandle::DockPosition::eRight;
-        auto* settings = carb::getCachedInterface<carb::settings::ISettings>();
-        if (settings != nullptr && settings->getAsBool("/exts/h4ck/layout/ready") &&
-            settings->getAsBool("/exts/h4ck/layout/hasTerminal"))
-        {
-            if (!settings->getAsBool("/exts/h4ck/layout/terminalDocked"))
-            {
-                window->undock();
-                window->setPositionX(settings->getAsFloat("/exts/h4ck/layout/terminalX"));
-                window->setPositionY(settings->getAsFloat("/exts/h4ck/layout/terminalY"));
-                const float width = settings->getAsFloat("/exts/h4ck/layout/terminalW");
-                const float height = settings->getAsFloat("/exts/h4ck/layout/terminalH");
-                if (width > 1.f)
-                {
-                    window->setWidth(width);
-                }
-                if (height > 1.f)
-                {
-                    window->setHeight(height);
-                }
-                return true;
-            }
-            const float saved = settings->getAsFloat("/exts/h4ck/layout/terminalRatio");
-            if (saved >= 0.05f && saved <= 0.95f)
-            {
-                ratio = saved;
-            }
-            savedDockPosition(settings->getStringBuffer("/exts/h4ck/layout/terminalPosition"), position);
-        }
-        window->dockIn(spaces, position, ratio);
+        window->dockIn(spaces, omni::ui::WindowHandle::DockPosition::eRight, 0.78f);
         return splitFromTerminal(window);
     }
 
@@ -1526,6 +1461,9 @@ private:
         m_session = session;
         m_cols = 80;
         m_rows = 24;
+        // These still point at the last bound pane. The new pane owns its own.
+        m_presenter = nullptr;
+        m_image.reset();
         const std::string path = displayPath(cwdOf(session));
         m_window = omni::ui::Window::create(shellWindowTitle(path, session));
         // The grid is the client area. The wheel scrolls the terminal, not this window.

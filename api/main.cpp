@@ -6,6 +6,9 @@
 #include <string>
 #include <vector>
 
+#include <fcntl.h>
+#include <png.h>
+#include <time.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -17,9 +20,12 @@ void usage()
 {
     std::fprintf(stderr,
                  "usage: h4ck space list|create|rename|remove|select|status ...\n"
-                 "       h4ck session list|spawn|close|write|paste|resize|key|char|screen|cells|dirty|output|scrollback|select|selected|save|wait|wait-exit ...\n"
+                 "       h4ck session list|spawn|close|write|paste|resize|key|char|screen|cells|dirty|output|scrollback|select|selected|save|cwd|mouse|wait|wait-exit ...\n"
                  "       h4ck window list|show|hide|focus ...\n"
-                 "       h4ck browser open|status ...\n"
+                 "       h4ck browser open|status|screenshot|wait|mouse|type|press ...\n"
+                 "       h4ck app status|start|quit|reload\n"
+                 "       h4ck layout save\n"
+                 "       h4ck console read|copy|clear\n"
                  "Shell windows use the visible path (~ for $HOME, ~/… under it). Shared paths are #1, #2.\n"
                  "window show, hide, and focus use that visible title.\n"
                  "session spawn opens in the space folder. The Terminal + button copies the front shell's directory.\n"
@@ -44,8 +50,36 @@ std::string jsonEscape(const std::string& text)
         {
             out.push_back(static_cast<char>(c));
         }
+        else
+        {
+            char code[8];
+            std::snprintf(code, sizeof code, "\\u%04x", c);
+            out += code;
+        }
     }
     return out;
+}
+
+// Modifiers as a bit sum from 0 to 7 or names such as ctrl+shift. Empty when they are neither.
+std::string modBits(const std::string& mods)
+{
+    if (mods.size() == 1 && mods[0] >= '0' && mods[0] <= '7')
+    {
+        return mods;
+    }
+    int bits = 0;
+    std::istringstream parts(mods);
+    std::string part;
+    while (std::getline(parts, part, '+'))
+    {
+        const int bit = part == "shift" ? 1 : part == "alt" ? 2 : part == "ctrl" ? 4 : 0;
+        if (bit == 0)
+        {
+            return {};
+        }
+        bits |= bit;
+    }
+    return mods.empty() || mods.back() == '+' ? std::string() : std::to_string(bits);
 }
 
 std::string request(int argc, char** argv)
@@ -89,7 +123,9 @@ std::string request(int argc, char** argv)
     if (group == "session" && action == "spawn")
     {
         const char* space = argc >= 4 ? argv[3] : "";
-        return std::string("{\"op\":\"session.spawn\",\"space\":\"") + jsonEscape(space) + "\"}\n";
+        const char* folder = argc >= 5 ? argv[4] : "";
+        return std::string("{\"op\":\"session.spawn\",\"space\":\"") + jsonEscape(space) + "\",\"folder\":\"" +
+               jsonEscape(folder) + "\"}\n";
     }
     if (group == "session" && action == "close" && argc >= 4)
     {
@@ -148,11 +184,20 @@ std::string request(int argc, char** argv)
     }
     if (group == "session" && action == "key" && argc >= 6)
     {
-        return std::string("{\"op\":\"session.key\",\"id\":") + argv[3] + ",\"key\":" + argv[4] + ",\"mods\":" + argv[5] + "}\n";
+        const std::string mods = modBits(argv[5]);
+        if (mods.empty())
+        {
+            return {};
+        }
+        return std::string("{\"op\":\"session.key\",\"id\":") + argv[3] + ",\"key\":" + argv[4] + ",\"mods\":" + mods + "}\n";
     }
     if (group == "session" && action == "char" && argc >= 5)
     {
-        const char* mods = argc >= 6 ? argv[5] : "0";
+        const std::string mods = modBits(argc >= 6 ? argv[5] : "0");
+        if (mods.empty())
+        {
+            return {};
+        }
         return std::string("{\"op\":\"session.char\",\"id\":") + argv[3] + ",\"code\":" + argv[4] + ",\"mods\":" + mods + "}\n";
     }
     if (group == "window" && action == "list")
@@ -179,6 +224,25 @@ std::string request(int argc, char** argv)
     {
         return std::string("{\"op\":\"session.select\",\"id\":") + argv[3] + "}\n";
     }
+    if (group == "session" && action == "cwd" && argc >= 4)
+    {
+        return std::string("{\"op\":\"session.cwd\",\"id\":") + argv[3] + "}\n";
+    }
+    if (group == "session" && action == "mouse" && argc >= 7)
+    {
+        const std::string mods = modBits(argc >= 8 ? argv[7] : "0");
+        if (mods.empty())
+        {
+            return {};
+        }
+        return std::string("{\"op\":\"session.mouse\",\"id\":") + argv[3] + ",\"button\":" + argv[4] + ",\"row\":" + argv[5] +
+               ",\"col\":" + argv[6] + ",\"mods\":" + mods + "}\n";
+    }
+    if ((group == "app" && (action == "quit" || action == "reload")) || (group == "layout" && action == "save") ||
+        (group == "console" && (action == "read" || action == "copy" || action == "clear")))
+    {
+        return "{\"op\":\"" + group + "." + action + "\"}\n";
+    }
     if (group == "session" && action == "selected")
     {
         return "{\"op\":\"session.selected\"}\n";
@@ -187,21 +251,279 @@ std::string request(int argc, char** argv)
     {
         return "{\"op\":\"session.save\"}\n";
     }
-    if (group == "browser" && action == "open")
+    if (group == "browser" && (action == "status" || action == "screenshot"))
     {
-        const char* url = argc >= 4 ? argv[3] : "";
-        return std::string("{\"op\":\"browser.open\",\"url\":\"") + jsonEscape(url) + "\"}\n";
+        return "{\"op\":\"browser." + action + "\"}\n";
     }
-    if (group == "browser" && action == "status")
+    if (group == "browser" && action == "mouse" && argc >= 6)
     {
-        return "{\"op\":\"browser.status\"}\n";
+        return std::string("{\"op\":\"browser.mouse\",\"button\":") + argv[3] + ",\"x\":" + argv[4] + ",\"y\":" + argv[5] +
+               "}\n";
+    }
+    if (group == "browser" && action == "type" && argc >= 4)
+    {
+        return std::string("{\"op\":\"browser.type\",\"text\":\"") + jsonEscape(argv[3]) + "\"}\n";
+    }
+    if (group == "browser" && action == "press" && argc >= 4)
+    {
+        const std::string mods = modBits(argc >= 5 ? argv[4] : "0");
+        if (mods.empty())
+        {
+            return {};
+        }
+        return std::string("{\"op\":\"browser.press\",\"mods\":") + mods + ",\"keyName\":\"" + jsonEscape(argv[3]) + "\"}\n";
     }
     return {};
+}
+
+bool appRunning()
+{
+    const int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0)
+    {
+        return false;
+    }
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    std::snprintf(address.sun_path, sizeof address.sun_path, "/tmp/h4ck.sock");
+    const bool up = connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof address) == 0;
+    // Send an empty line so the server does not wait on this probe.
+    if (up && write(fd, "\n", 1) == 1)
+    {
+        char reply[256];
+        const ssize_t ignored = read(fd, reply, sizeof reply);
+        (void)ignored;
+    }
+    close(fd);
+    return up;
+}
+
+// The launch script sits in the repository, three folders above this binary.
+std::string launchScript()
+{
+    if (const char* root = std::getenv("H4CK_ROOT"); root != nullptr && root[0] != '\0')
+    {
+        return std::string(root) + "/tools/launch-h4ck.sh";
+    }
+    char path[4096];
+    const ssize_t n = readlink("/proc/self/exe", path, sizeof path - 1);
+    if (n <= 0)
+    {
+        return {};
+    }
+    path[n] = '\0';
+    std::string dir(path);
+    dir.resize(dir.rfind('/'));
+    return dir + "/../../../tools/launch-h4ck.sh";
+}
+
+int startApp()
+{
+    if (appRunning())
+    {
+        std::puts("{\"ok\":true,\"running\":true,\"started\":false}");
+        return 0;
+    }
+    const std::string script = launchScript();
+    if (script.empty() || access(script.c_str(), X_OK) != 0)
+    {
+        std::puts("{\"ok\":false,\"error\":\"launch script not found\"}");
+        return 1;
+    }
+    const pid_t pid = fork();
+    if (pid == 0)
+    {
+        setsid();
+        const int sink = open("/dev/null", O_RDWR);
+        dup2(sink, STDIN_FILENO);
+        dup2(sink, STDOUT_FILENO);
+        dup2(sink, STDERR_FILENO);
+        execl(script.c_str(), script.c_str(), static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    if (pid < 0)
+    {
+        std::puts("{\"ok\":false,\"error\":\"fork\"}");
+        return 1;
+    }
+    for (int i = 0; i < 600; ++i)
+    {
+        if (appRunning())
+        {
+            std::puts("{\"ok\":true,\"running\":true,\"started\":true}");
+            return 0;
+        }
+        usleep(100000);
+    }
+    std::puts("{\"ok\":false,\"error\":\"h4ck did not open its socket within 60 s\"}");
+    return 1;
 }
 
 bool okResponse(const std::string& body)
 {
     return body.find("\"ok\":true") != std::string::npos || body.find("\"ok\": true") != std::string::npos;
+}
+
+// One request line to the app and its reply line. Empty when the app cannot be reached.
+std::string exchange(const std::string& body)
+{
+    const int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0)
+    {
+        return {};
+    }
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    std::snprintf(address.sun_path, sizeof address.sun_path, "/tmp/h4ck.sock");
+    std::string response;
+    if (connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof address) == 0 &&
+        write(fd, body.data(), body.size()) == static_cast<ssize_t>(body.size()))
+    {
+        char buffer[4096];
+        while (response.find('\n') == std::string::npos)
+        {
+            const ssize_t n = read(fd, buffer, sizeof buffer);
+            if (n <= 0)
+            {
+                break;
+            }
+            response.append(buffer, buffer + n);
+        }
+    }
+    close(fd);
+    return response;
+}
+
+int report(const std::string& response)
+{
+    if (response.empty())
+    {
+        std::fprintf(stderr, "{\"ok\":false,\"error\":\"h4ck is not running\"}\n");
+        return 1;
+    }
+    std::fputs(response.c_str(), stdout);
+    if (response.back() != '\n')
+    {
+        std::fputc('\n', stdout);
+    }
+    return okResponse(response) ? 0 : 1;
+}
+
+// Open a URL in the tab in front, through the address bar. A second launch of the browser would add a tab.
+int openBrowser(const std::string& url, bool newTab)
+{
+    const std::string open = "{\"op\":\"browser.open\",\"url\":\"" + jsonEscape(url) + "\"}\n";
+    const std::string status = exchange("{\"op\":\"browser.status\"}\n");
+    const bool running = okResponse(status) && status.find("\"browser\":-1") == std::string::npos;
+    if (newTab || url.empty() || !running)
+    {
+        return report(exchange(open));
+    }
+    for (const unsigned char c : url)
+    {
+        if (c < 0x20 || c == 0x7F)
+        {
+            return report("{\"ok\":false,\"error\":\"bad url\"}\n");
+        }
+    }
+    // Shows and focuses the Browser window without loading anything.
+    const std::string shown = exchange("{\"op\":\"browser.open\",\"url\":\"\"}\n");
+    if (!okResponse(shown))
+    {
+        return report(shown);
+    }
+    std::string reply = exchange("{\"op\":\"browser.press\",\"mods\":4,\"keyName\":\"l\"}\n");
+    if (okResponse(reply))
+    {
+        usleep(200000);
+        reply = exchange("{\"op\":\"browser.type\",\"text\":\"" + jsonEscape(url) + "\"}\n");
+    }
+    if (okResponse(reply))
+    {
+        // Delete drops the completion the address bar selects after the typed text.
+        usleep(300000);
+        reply = exchange("{\"op\":\"browser.press\",\"mods\":0,\"keyName\":\"delete\"}\n");
+    }
+    if (okResponse(reply))
+    {
+        reply = exchange("{\"op\":\"browser.press\",\"mods\":0,\"keyName\":\"enter\"}\n");
+    }
+    return report(okResponse(reply) ? shown : reply);
+}
+
+long long nowMillis()
+{
+    timespec now{};
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return static_cast<long long>(now.tv_sec) * 1000 + now.tv_nsec / 1000000;
+}
+
+bool readPng(const std::string& path, std::vector<unsigned char>& rgb, int& width, int& height)
+{
+    png_image png{};
+    png.version = PNG_IMAGE_VERSION;
+    if (png_image_begin_read_from_file(&png, path.c_str()) == 0)
+    {
+        return false;
+    }
+    png.format = PNG_FORMAT_RGB;
+    rgb.resize(PNG_IMAGE_SIZE(png));
+    width = static_cast<int>(png.width);
+    height = static_cast<int>(png.height);
+    const bool good = png_image_finish_read(&png, nullptr, rgb.data(), 0, nullptr) != 0;
+    png_image_free(&png);
+    return good;
+}
+
+// Take screenshots until the page has held still for `quiet` ms. A blinking caret changes
+// fewer pixels than the limit; video and animation never settle and end at the timeout.
+int waitBrowser(int millis, int quiet)
+{
+    const size_t kCaretPixels = 100;
+    const long long start = nowMillis();
+    long long still = start;
+    std::vector<unsigned char> last;
+    int lastWidth = 0;
+    while (true)
+    {
+        const std::string shot = exchange("{\"op\":\"browser.screenshot\"}\n");
+        if (!okResponse(shot))
+        {
+            return report(shot);
+        }
+        const size_t at = shot.find("\"path\":\"");
+        const size_t end = at == std::string::npos ? at : shot.find('"', at + 8);
+        std::vector<unsigned char> rgb;
+        int width = 0;
+        int height = 0;
+        if (end == std::string::npos || !readPng(shot.substr(at + 8, end - at - 8), rgb, width, height))
+        {
+            return report("{\"ok\":false,\"error\":\"cannot read screenshot\"}\n");
+        }
+        const long long now = nowMillis();
+        size_t changed = 0;
+        const bool sameSize = rgb.size() == last.size() && width == lastWidth;
+        for (size_t i = 0; sameSize && i < rgb.size(); i += 3)
+        {
+            changed += std::memcmp(&rgb[i], &last[i], 3) != 0 ? 1 : 0;
+        }
+        if (!sameSize || changed > kCaretPixels)
+        {
+            still = now;
+        }
+        const bool settled = now - still >= quiet;
+        if (settled || now - start >= millis)
+        {
+            // The screenshot's own reply, with the outcome added after its "ok".
+            std::string reply = shot;
+            reply.insert(reply.find("\"ok\":true") + 9, std::string(",\"settled\":") + (settled ? "true" : "false") +
+                                                            ",\"waited\":" + std::to_string(now - start));
+            return report(reply);
+        }
+        last.swap(rgb);
+        lastWidth = width;
+        usleep(300000);
+    }
 }
 
 } // namespace
@@ -216,6 +538,25 @@ int main(int argc, char** argv)
             usage();
             return 2;
         }
+    }
+    if (argc >= 3 && std::strcmp(argv[1], "app") == 0 && std::strcmp(argv[2], "status") == 0)
+    {
+        std::printf("{\"ok\":true,\"running\":%s}\n", appRunning() ? "true" : "false");
+        return 0;
+    }
+    if (argc >= 3 && std::strcmp(argv[1], "app") == 0 && std::strcmp(argv[2], "start") == 0)
+    {
+        return startApp();
+    }
+    if (argc >= 3 && std::strcmp(argv[1], "browser") == 0 && std::strcmp(argv[2], "open") == 0)
+    {
+        return openBrowser(argc >= 4 ? argv[3] : "", argc >= 5 && std::strcmp(argv[4], "true") == 0);
+    }
+    if (argc >= 3 && std::strcmp(argv[1], "browser") == 0 && std::strcmp(argv[2], "wait") == 0)
+    {
+        const int millis = argc >= 4 ? std::atoi(argv[3]) : 15000;
+        const int quiet = argc >= 5 ? std::atoi(argv[4]) : 1500;
+        return waitBrowser(millis, quiet);
     }
     const std::string body = request(argc, argv);
     if (body.empty())

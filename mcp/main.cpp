@@ -1,7 +1,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <iostream>
+#include <fstream>
+#include <iterator>
+#include <map>
 #include <sstream>
 #include <string>
 #include <unistd.h>
@@ -103,78 +105,157 @@ std::string jsonEscape(const std::string& text)
         {
             out.push_back(static_cast<char>(c));
         }
+        else
+        {
+            char code[8];
+            std::snprintf(code, sizeof code, "\\u%04x", c);
+            out += code;
+        }
     }
     return out;
 }
 
-std::string field(const std::string& json, const char* key)
+// One JSON value. text holds a decoded string, or the literal of a number, true, false or null.
+struct Json
 {
-    const std::string pattern = std::string("\"") + key + "\"";
-    const size_t keyAt = json.find(pattern);
-    if (keyAt == std::string::npos)
-    {
-        return {};
-    }
-    const size_t colon = json.find(':', keyAt + pattern.size());
-    if (colon == std::string::npos)
-    {
-        return {};
-    }
-    size_t i = colon + 1;
-    while (i < json.size() && (json[i] == ' ' || json[i] == '\n'))
-    {
-        ++i;
-    }
-    if (i >= json.size())
-    {
-        return {};
-    }
-    if (json[i] != '"')
-    {
-        const char* start = json.c_str() + i;
-        return std::to_string(std::atoi(start));
-    }
-    std::string value;
-    for (++i; i < json.size(); ++i)
-    {
-        if (json[i] == '\\' && i + 1 < json.size())
-        {
-            value.push_back(json[++i]);
-            continue;
-        }
-        if (json[i] == '"')
-        {
-            break;
-        }
-        value.push_back(json[i]);
-    }
-    return value;
-}
+    char type = 'n';
+    std::string text;
+    std::map<std::string, Json> members;
 
-std::string idOf(const std::string& json)
+    const Json* find(const std::string& key) const
+    {
+        const auto it = members.find(key);
+        return it == members.end() ? nullptr : &it->second;
+    }
+};
+
+struct Parser
 {
-    const size_t at = json.find("\"id\"");
-    if (at == std::string::npos)
+    const std::string& in;
+    size_t at = 0;
+    int depth = 0;
+
+    void space()
     {
-        return "null";
+        while (at < in.size() && std::strchr(" \t\r\n", in[at]) != nullptr && in[at] != '\0')
+        {
+            ++at;
+        }
     }
-    const size_t colon = json.find(':', at);
-    size_t i = colon + 1;
-    while (i < json.size() && json[i] == ' ')
+
+    bool take(char c)
     {
-        ++i;
+        space();
+        if (at < in.size() && in[at] == c)
+        {
+            ++at;
+            return true;
+        }
+        return false;
     }
-    if (json[i] == '"')
+
+    unsigned hex4()
     {
-        return std::string("\"") + field(json, "id") + "\"";
+        const unsigned value = static_cast<unsigned>(std::strtoul(in.substr(at, 4).c_str(), nullptr, 16));
+        at += 4;
+        return value;
     }
-    std::string number;
-    while (i < json.size() && (json[i] == '-' || (json[i] >= '0' && json[i] <= '9')))
+
+    static void utf8(std::string& out, unsigned cp)
     {
-        number.push_back(json[i++]);
+        if (cp < 0x80)
+        {
+            out.push_back(static_cast<char>(cp));
+            return;
+        }
+        const int extra = cp < 0x800 ? 1 : cp < 0x10000 ? 2 : 3;
+        const unsigned lead = extra == 1 ? 0xC0 : extra == 2 ? 0xE0 : 0xF0;
+        out.push_back(static_cast<char>(lead | (cp >> (6 * extra))));
+        for (int i = extra - 1; i >= 0; --i)
+        {
+            out.push_back(static_cast<char>(0x80 | ((cp >> (6 * i)) & 0x3F)));
+        }
     }
-    return number.empty() ? "null" : number;
-}
+
+    bool string(std::string& out)
+    {
+        if (!take('"'))
+        {
+            return false;
+        }
+        while (at < in.size())
+        {
+            const char c = in[at++];
+            if (c == '"')
+            {
+                return true;
+            }
+            if (c != '\\' || at >= in.size())
+            {
+                out.push_back(c);
+                continue;
+            }
+            const char e = in[at++];
+            if (e == 'u' && at + 4 <= in.size())
+            {
+                unsigned cp = hex4();
+                if (cp >= 0xD800 && cp < 0xDC00 && at + 6 <= in.size() && in[at] == '\\' && in[at + 1] == 'u')
+                {
+                    at += 2;
+                    cp = 0x10000 + ((cp - 0xD800) << 10) + (hex4() - 0xDC00);
+                }
+                utf8(out, cp);
+                continue;
+            }
+            out.push_back(e == 'n' ? '\n' : e == 't' ? '\t' : e == 'r' ? '\r' : e == 'b' ? '\b' : e == 'f' ? '\f' : e);
+        }
+        return false;
+    }
+
+    bool value(Json& out)
+    {
+        space();
+        if (at >= in.size() || ++depth > 32)
+        {
+            return false;
+        }
+        bool good = true;
+        if (in[at] == '"')
+        {
+            out.type = 's';
+            good = string(out.text);
+        }
+        else if (in[at] == '{' || in[at] == '[')
+        {
+            const bool object = in[at++] == '{';
+            const char close = object ? '}' : ']';
+            out.type = object ? 'o' : 'a';
+            int index = 0;
+            while (good && !take(close))
+            {
+                std::string key = std::to_string(index++);
+                if (object)
+                {
+                    key.clear();
+                    good = string(key) && take(':');
+                }
+                good = good && value(out.members[key]);
+                take(',');
+            }
+        }
+        else
+        {
+            out.type = 'l';
+            while (at < in.size() && std::strchr(",}] \t\r\n", in[at]) == nullptr)
+            {
+                out.text.push_back(in[at++]);
+            }
+            good = !out.text.empty();
+        }
+        --depth;
+        return good;
+    }
+};
 
 std::string exeDir()
 {
@@ -228,222 +309,330 @@ std::string runApi(const std::vector<std::string>& args)
     return output;
 }
 
-const char* kTools =
-    "["
-    "{\"name\":\"space_list\",\"description\":\"List spaces\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
-    "{\"name\":\"space_create\",\"description\":\"Create a space\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"folder\":{\"type\":\"string\"}},\"required\":[\"name\",\"folder\"]}},"
-    "{\"name\":\"space_rename\",\"description\":\"Rename a space\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"newName\":{\"type\":\"string\"}},\"required\":[\"name\",\"newName\"]}},"
-    "{\"name\":\"space_remove\",\"description\":\"Remove a space\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]}},"
-    "{\"name\":\"space_select\",\"description\":\"Select a space\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]}},"
-    "{\"name\":\"space_status\",\"description\":\"Space folder, running shells, and whether it is selected\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}}}},"
-    "{\"name\":\"session_list\",\"description\":\"List shells\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
-    "{\"name\":\"session_spawn\",\"description\":\"Open a shell in the space folder. The Terminal + button copies the front shell's directory\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"space\":{\"type\":\"string\"}}}},"
-    "{\"name\":\"session_close\",\"description\":\"Close a shell\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"]}},"
-    "{\"name\":\"session_write\",\"description\":\"Write to a shell by id, including when its tab is behind\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"id\",\"text\"]}},"
-    "{\"name\":\"session_paste\",\"description\":\"Paste text into a shell\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"id\",\"text\"]}},"
-    "{\"name\":\"session_key\",\"description\":\"Send a key\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"key\":{\"type\":\"string\"},\"mods\":{\"type\":\"string\"}},\"required\":[\"id\",\"key\",\"mods\"]}},"
-    "{\"name\":\"session_char\",\"description\":\"Send a character\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"code\":{\"type\":\"string\"},\"mods\":{\"type\":\"string\"}},\"required\":[\"id\",\"code\"]}},"
-    "{\"name\":\"session_resize\",\"description\":\"Resize a shell\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"rows\":{\"type\":\"string\"},\"cols\":{\"type\":\"string\"}},\"required\":[\"id\",\"rows\",\"cols\"]}},"
-    "{\"name\":\"session_screen\",\"description\":\"Read the screen\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"]}},"
-    "{\"name\":\"session_cells\",\"description\":\"Read screen cells\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"row\":{\"type\":\"string\"}},\"required\":[\"id\"]}},"
-    "{\"name\":\"session_dirty\",\"description\":\"Read dirty rows without clearing them\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"]}},"
-    "{\"name\":\"session_wait\",\"description\":\"Wait until the screen contains needle\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"needle\":{\"type\":\"string\"},\"millis\":{\"type\":\"string\"}},\"required\":[\"id\",\"needle\"]}},"
-    "{\"name\":\"session_wait_exit\",\"description\":\"Wait until the shell exits\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"millis\":{\"type\":\"string\"}},\"required\":[\"id\"]}},"
-    "{\"name\":\"session_output\",\"description\":\"Read recent terminal replies\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"]}},"
-    "{\"name\":\"session_scrollback\",\"description\":\"Read scrollback\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"]}},"
-    "{\"name\":\"session_select\",\"description\":\"Select a shell by id. The on-screen keyboard follows the front tab; this still selects that id\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"]}},"
-    "{\"name\":\"session_selected\",\"description\":\"Selected shell id\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
-    "{\"name\":\"session_save\",\"description\":\"Write shells.json and transcript files for every open shell\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
-    "{\"name\":\"window_list\",\"description\":\"List windows. A shell title is the visible path (~ or ~/…), with #1 and #2 when that path is shared\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
-    "{\"name\":\"window_show\",\"description\":\"Show a window by its visible title\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"}},\"required\":[\"title\"]}},"
-    "{\"name\":\"window_hide\",\"description\":\"Hide a window by its visible title\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"}},\"required\":[\"title\"]}},"
-    "{\"name\":\"window_focus\",\"description\":\"Focus a window by its visible title, such as ~ or ~ #2\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"}},\"required\":[\"title\"]}},"
-    "{\"name\":\"browser_open\",\"description\":\"Show the Browser window and open a URL\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"}}}},"
-    "{\"name\":\"browser_status\",\"description\":\"Browser display, process ids, and size\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"
-    "]";
-
-std::string callTool(const std::string& name, const std::string& args)
+struct Param
 {
-    std::vector<std::string> cmd;
-    if (name == "space_list")
+    const char* name;
+    const char* type; // JSON schema type
+    bool required;
+    const char* fallback; // passed to the h4ck command when the argument is absent
+    const char* help;
+};
+
+struct Tool
+{
+    const char* name;
+    const char* command; // h4ck arguments ahead of the parameters
+    const char* description;
+    std::vector<Param> params;
+};
+
+const Param kName = { "name", "string", true, "", "Space name" };
+const Param kId = { "id", "integer", true, "", "Shell id from session_list" };
+const Param kMods = { "mods", "string", false, "0", "Modifiers: a bit sum (shift 1, alt 2, ctrl 4) or names such as ctrl+shift" };
+const Param kMillis = { "millis", "integer", false, "3000", "Timeout in milliseconds" };
+const Param kTitle = { "title", "string", true, "", "Visible window title from window_list" };
+
+const std::vector<Tool>& tools()
+{
+    static const std::vector<Tool> list = {
+        { "app_status", "app status", "Whether h4ck is running. Most other tools need it running", {} },
+        { "app_start", "app start", "Start the h4ck GUI on the user's desktop, with its log terminal, and wait for it", {} },
+        { "app_quit", "app quit", "Quit h4ck. This ends every shell in it", {} },
+        { "app_reload", "app reload", "Restart h4ck, as the console's Reload button does. Running programs in shells end; AI CLIs are resumed", {} },
+        { "layout_save", "layout save", "Layout > Save as Default: save the window layout that h4ck applies at startup", {} },
+        { "console_read", "console read", "The last 32 000 characters of the Kit Console window", {} },
+        { "console_copy", "console copy", "The console's Copy button: replaces the user's clipboard with the console log", {} },
+        { "console_clear", "console clear", "Clear the Kit Console window", {} },
+        { "space_list", "space list", "List spaces", {} },
+        { "space_create", "space create", "Create a space", { kName, { "folder", "string", true, "", "Existing folder" } } },
+        { "space_rename", "space rename", "Rename a space", { kName, { "newName", "string", true, "", "New name" } } },
+        { "space_remove", "space remove", "Remove a space", { kName } },
+        { "space_select", "space select", "Select a space", { kName } },
+        { "space_status", "space status", "Folder, running shells and selection of a space",
+          { { "name", "string", false, "", "Space name; the selected space when absent" } } },
+        { "session_list", "session list", "List shells", {} },
+        { "session_spawn", "session spawn", "Open a shell",
+          { { "space", "string", false, "", "Space name; the selected space when absent" },
+            { "folder", "string", false, "", "Start folder; the space folder when absent. The Terminal + button uses the front shell's folder (session_cwd)" } } },
+        { "session_close", "session close", "Close a shell", { kId } },
+        { "session_write", "session write", "Type text into a shell exactly as given. End a command with a newline. Control characters pass, e.g. \\u0003 is Ctrl-C",
+          { kId, { "text", "string", true, "", "Text" } } },
+        { "session_paste", "session paste", "Paste text into a shell", { kId, { "text", "string", true, "", "Text" } } },
+        { "session_key", "session key", "Press a special key",
+          { kId, { "key", "string", true, "", "enter, tab, backspace, escape, up, down, left, right, insert, delete, home, end, pageup, pagedown, f1-f12, or a libvterm key number" }, kMods } },
+        { "session_char", "session char", "Press a character key with modifiers",
+          { kId, { "code", "string", true, "", "One character, or its code point in decimal" }, kMods } },
+        { "session_mouse", "session mouse", "Send the mouse to a program that tracks it. tracked is false when none does",
+          { kId, { "button", "integer", true, "", "0 move, 1 left, 2 middle, 3 right, 4 wheel up, 5 wheel down" },
+            { "row", "integer", true, "", "Row, from 0" }, { "col", "integer", true, "", "Column, from 0" }, kMods } },
+        { "session_resize", "session resize", "Resize a shell",
+          { kId, { "rows", "integer", true, "", "Rows" }, { "cols", "integer", true, "", "Columns" } } },
+        { "session_screen", "session screen", "Read the screen text", { kId } },
+        { "session_cells", "session cells", "Read screen cells with colours",
+          { kId, { "row", "integer", false, "-1", "One row; all rows when absent" } } },
+        { "session_dirty", "session dirty", "Rows changed and not yet painted; does not clear them", { kId } },
+        { "session_scrollback", "session scrollback", "Read scrollback", { kId } },
+        { "session_output", "session output", "Read recent terminal replies", { kId } },
+        { "session_cwd", "session cwd", "Current folder of a shell", { kId } },
+        { "session_wait", "session wait", "Wait until the screen or recent output contains needle",
+          { kId, { "needle", "string", true, "", "Text to wait for" }, kMillis } },
+        { "session_wait_exit", "session wait-exit", "Wait until a shell exits", { kId, kMillis } },
+        { "session_select", "session select", "Select a shell by id", { kId } },
+        { "session_selected", "session selected", "Selected shell id", {} },
+        { "session_save", "session save", "Save every open shell and its transcript for the next start", {} },
+        { "window_list", "window list", "List windows with their visibility", {} },
+        { "window_show", "window show", "Show a window, such as Terminal, Browser or Console", { kTitle } },
+        { "window_hide", "window hide", "Hide a window; a hidden shell keeps running", { kTitle } },
+        { "window_focus", "window focus", "Show a window and bring it to the front", { kTitle } },
+        { "browser_open", "browser open", "Show the Browser window and open a URL in the tab in front. Returns before the page has loaded: call browser_wait next",
+          { { "url", "string", false, "", "URL" }, { "new_tab", "boolean", false, "false", "Open a new tab instead" } } },
+        { "browser_status", "browser status", "Browser display, process ids and size", {} },
+        { "browser_screenshot", "browser screenshot", "The Browser page as an image, also saved as a PNG whose path is returned. Each call overwrites the last", {} },
+        { "browser_wait", "browser wait", "Wait until the Browser page stops changing, then return it as an image. settled is false when it was still changing at the timeout, as with video",
+          { { "millis", "integer", false, "15000", "Timeout in milliseconds" }, { "quiet", "integer", false, "1500", "How long the page must hold still, in milliseconds" } } },
+        { "browser_mouse", "browser mouse", "Move or click in the Browser page, in screenshot pixels",
+          { { "button", "integer", true, "", "0 move, 1 left, 2 middle, 3 right, 4 wheel up, 5 wheel down" },
+            { "x", "integer", true, "", "Pixels from the left" }, { "y", "integer", true, "", "Pixels from the top" } } },
+        { "browser_type", "browser type", "Type text into the Browser. A newline presses Enter",
+          { { "text", "string", true, "", "Text, up to 2000 bytes" } } },
+        { "browser_press", "browser press", "Press a key in the Browser, e.g. keyName l with mods ctrl. Zoom (ctrl with - or +) stays in the browser profile; ctrl with 0 resets it",
+          { { "keyName", "string", true, "", "enter, tab, backspace, escape, up, down, left, right, delete, home, end, pageup, pagedown, f1-f12, or one character" }, kMods } },
+    };
+    return list;
+}
+
+std::string toolList()
+{
+    std::string out = "[";
+    for (const Tool& tool : tools())
     {
-        cmd = { "space", "list" };
-    }
-    else if (name == "space_create")
-    {
-        cmd = { "space", "create", field(args, "name"), field(args, "folder") };
-    }
-    else if (name == "space_rename")
-    {
-        cmd = { "space", "rename", field(args, "name"), field(args, "newName") };
-    }
-    else if (name == "space_remove")
-    {
-        cmd = { "space", "remove", field(args, "name") };
-    }
-    else if (name == "space_select")
-    {
-        cmd = { "space", "select", field(args, "name") };
-    }
-    else if (name == "space_status")
-    {
-        cmd = { "space", "status" };
-        const std::string space = field(args, "name");
-        if (!space.empty())
+        if (out.size() > 1)
         {
-            cmd.push_back(space);
+            out += ',';
         }
-    }
-    else if (name == "session_list")
-    {
-        cmd = { "session", "list" };
-    }
-    else if (name == "session_spawn")
-    {
-        cmd = { "session", "spawn", field(args, "space") };
-    }
-    else if (name == "session_close")
-    {
-        cmd = { "session", "close", field(args, "id") };
-    }
-    else if (name == "session_write" || name == "session_paste")
-    {
-        cmd = { "session", name == "session_paste" ? "paste" : "write", field(args, "id"), field(args, "text") };
-    }
-    else if (name == "session_key")
-    {
-        cmd = { "session", "key", field(args, "id"), field(args, "key"), field(args, "mods") };
-    }
-    else if (name == "session_char")
-    {
-        cmd = { "session", "char", field(args, "id"), field(args, "code") };
-        const std::string mods = field(args, "mods");
-        if (!mods.empty())
+        out += std::string("{\"name\":\"") + tool.name + "\",\"description\":\"" + jsonEscape(tool.description) +
+               "\",\"inputSchema\":{\"type\":\"object\",\"properties\":{";
+        std::string required;
+        for (const Param& param : tool.params)
         {
-            cmd.push_back(mods);
+            if (out.back() != '{')
+            {
+                out += ',';
+            }
+            out += std::string("\"") + param.name + "\":{\"type\":\"" + param.type + "\",\"description\":\"" +
+                   jsonEscape(param.help) + "\"}";
+            if (param.required)
+            {
+                required += std::string(required.empty() ? "" : ",") + "\"" + param.name + "\"";
+            }
         }
+        out += "},\"required\":[" + required + "]}}";
     }
-    else if (name == "session_resize")
+    return out + "]";
+}
+
+bool isNumber(const std::string& text)
+{
+    char* end = nullptr;
+    std::strtol(text.c_str(), &end, 10);
+    return !text.empty() && *end == '\0';
+}
+
+// Turn key, modifier and character names into the numbers the h4ck command takes.
+bool convert(const std::string& name, std::string& value)
+{
+    if (name == "mods" && !isNumber(value))
     {
-        cmd = { "session", "resize", field(args, "id"), field(args, "rows"), field(args, "cols") };
-    }
-    else if (name == "session_screen")
-    {
-        cmd = { "session", "screen", field(args, "id") };
-    }
-    else if (name == "session_cells")
-    {
-        cmd = { "session", "cells", field(args, "id") };
-        const std::string row = field(args, "row");
-        if (!row.empty())
+        int bits = 0;
+        std::istringstream parts(value);
+        std::string part;
+        while (std::getline(parts, part, '+'))
         {
-            cmd.push_back(row);
+            const int bit = part == "shift" ? 1 : part == "alt" ? 2 : part == "ctrl" ? 4 : 0;
+            if (bit == 0)
+            {
+                return false;
+            }
+            bits |= bit;
         }
+        value = std::to_string(bits);
     }
-    else if (name == "session_dirty")
+    if (name == "key" && !isNumber(value))
     {
-        cmd = { "session", "dirty", field(args, "id") };
-    }
-    else if (name == "session_wait")
-    {
-        cmd = { "session", "wait", field(args, "id"), field(args, "needle") };
-        const std::string millis = field(args, "millis");
-        if (!millis.empty())
+        // VTermKey values from libvterm's vterm_keycodes.h.
+        static const char* const names[] = { "enter", "tab", "backspace", "escape", "up", "down", "left", "right",
+                                             "insert", "delete", "home", "end", "pageup", "pagedown" };
+        for (size_t i = 0; i < sizeof names / sizeof *names; ++i)
         {
-            cmd.push_back(millis);
+            if (value == names[i])
+            {
+                value = std::to_string(i + 1);
+                return true;
+            }
         }
-    }
-    else if (name == "session_wait_exit")
-    {
-        cmd = { "session", "wait-exit", field(args, "id") };
-        const std::string millis = field(args, "millis");
-        if (!millis.empty())
+        if (value.size() > 1 && value[0] == 'f' && isNumber(value.substr(1)))
         {
-            cmd.push_back(millis);
+            value = std::to_string(256 + std::atoi(value.c_str() + 1));
+            return true;
         }
+        return false;
     }
-    else if (name == "session_output")
+    if (name == "code" && !(value.size() > 1 && isNumber(value)))
     {
-        cmd = { "session", "output", field(args, "id") };
+        if (value.empty())
+        {
+            return false;
+        }
+        const unsigned char lead = static_cast<unsigned char>(value[0]);
+        const int extra = lead >= 0xF0 ? 3 : lead >= 0xE0 ? 2 : lead >= 0xC0 ? 1 : 0;
+        unsigned cp = extra == 0 ? lead : lead & (0x3F >> extra);
+        for (int i = 1; i <= extra && i < static_cast<int>(value.size()); ++i)
+        {
+            cp = (cp << 6) | (static_cast<unsigned char>(value[i]) & 0x3F);
+        }
+        value = std::to_string(cp);
     }
-    else if (name == "session_scrollback")
+    return true;
+}
+
+std::string error(const std::string& text)
+{
+    return "{\"ok\":false,\"error\":\"" + jsonEscape(text) + "\"}";
+}
+
+std::string base64(const std::string& data)
+{
+    static const char table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve((data.size() + 2) / 3 * 4);
+    for (size_t i = 0; i < data.size(); i += 3)
     {
-        cmd = { "session", "scrollback", field(args, "id") };
+        const size_t left = data.size() - i;
+        unsigned block = static_cast<unsigned char>(data[i]) << 16;
+        block |= left > 1 ? static_cast<unsigned char>(data[i + 1]) << 8 : 0;
+        block |= left > 2 ? static_cast<unsigned char>(data[i + 2]) : 0;
+        out.push_back(table[(block >> 18) & 63]);
+        out.push_back(table[(block >> 12) & 63]);
+        out.push_back(left > 1 ? table[(block >> 6) & 63] : '=');
+        out.push_back(left > 2 ? table[block & 63] : '=');
     }
-    else if (name == "session_select")
+    return out;
+}
+
+// The screenshot named by a reply's path, as an MCP image block with its leading comma.
+// Empty when there is none or it is too large to send; the path still reaches the caller.
+std::string imageBlock(const std::string& reply)
+{
+    Json result;
+    Parser parser{ reply };
+    if (!parser.value(result))
     {
-        cmd = { "session", "select", field(args, "id") };
+        return {};
     }
-    else if (name == "session_selected")
+    const Json* path = result.find("path");
+    if (path == nullptr)
     {
-        cmd = { "session", "selected" };
+        return {};
     }
-    else if (name == "session_save")
+    std::ifstream file(path->text, std::ios::binary);
+    const std::string png((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    if (png.empty() || png.size() > 3500000)
     {
-        cmd = { "session", "save" };
+        return {};
     }
-    else if (name == "window_list")
+    return ",{\"type\":\"image\",\"data\":\"" + base64(png) + "\",\"mimeType\":\"image/png\"}";
+}
+
+std::string callTool(const std::string& name, const Json* arguments)
+{
+    for (const Tool& tool : tools())
     {
-        cmd = { "window", "list" };
+        if (name != tool.name)
+        {
+            continue;
+        }
+        std::vector<std::string> cmd;
+        std::istringstream words(tool.command);
+        std::string word;
+        while (words >> word)
+        {
+            cmd.push_back(word);
+        }
+        for (const Param& param : tool.params)
+        {
+            const Json* given = arguments != nullptr ? arguments->find(param.name) : nullptr;
+            if (given == nullptr && param.required)
+            {
+                return error(std::string("missing argument ") + param.name);
+            }
+            std::string value = given != nullptr ? given->text : param.fallback;
+            // Numbers go into the socket request unquoted, so only digits may pass.
+            const bool numeric = std::strcmp(param.type, "integer") == 0;
+            if (!convert(param.name, value) || (numeric && !isNumber(value)))
+            {
+                return error(std::string("bad argument ") + param.name);
+            }
+            cmd.push_back(value);
+        }
+        std::string reply = runApi(cmd);
+        while (!reply.empty() && reply.back() == '\n')
+        {
+            reply.pop_back();
+        }
+        return reply.empty() ? error("h4ck is not running") : reply;
     }
-    else if (name == "window_show" || name == "window_hide" || name == "window_focus")
-    {
-        const char* action = name.c_str() + 7;
-        cmd = { "window", action, field(args, "title") };
-    }
-    else if (name == "browser_open")
-    {
-        cmd = { "browser", "open", field(args, "url") };
-    }
-    else if (name == "browser_status")
-    {
-        cmd = { "browser", "status" };
-    }
-    else
-    {
-        return "unknown tool";
-    }
-    return runApi(cmd);
+    return error("unknown tool");
+}
+
+void respond(const std::string& id, const std::string& result)
+{
+    writeMessage("{\"jsonrpc\":\"2.0\",\"id\":" + id + "," + result + "}");
 }
 
 void handle(const std::string& message)
 {
-    const std::string method = field(message, "method");
-    const std::string id = idOf(message);
-    if (method == "initialize")
+    Json request;
+    Parser parser{ message };
+    if (!parser.value(request) || request.type != 'o')
     {
-        writeMessage(std::string("{\"jsonrpc\":\"2.0\",\"id\":") + id +
-                     ",\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"h4ck\",\"version\":\"0.1.0\"}}}");
+        respond("null", "\"error\":{\"code\":-32700,\"message\":\"parse error\"}");
         return;
     }
-    if (method == "notifications/initialized" || method == "initialized")
+    const Json* method = request.find("method");
+    const Json* idValue = request.find("id");
+    if (method == nullptr || idValue == nullptr)
     {
-        return;
+        return; // a notification or a response
     }
-    if (method == "ping")
+    const std::string id = idValue->type == 's' ? "\"" + jsonEscape(idValue->text) + "\"" : idValue->text;
+    if (method->text == "initialize")
     {
-        writeMessage(std::string("{\"jsonrpc\":\"2.0\",\"id\":") + id + ",\"result\":{}}");
-        return;
+        respond(id, "\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},"
+                    "\"serverInfo\":{\"name\":\"h4ck\",\"version\":\"0.2.0\"}}");
     }
-    if (method == "tools/list")
+    else if (method->text == "ping")
     {
-        writeMessage(std::string("{\"jsonrpc\":\"2.0\",\"id\":") + id + ",\"result\":{\"tools\":" + kTools + "}}");
-        return;
+        respond(id, "\"result\":{}");
     }
-    if (method == "tools/call")
+    else if (method->text == "tools/list")
     {
-        const std::string name = field(message, "name");
-        const size_t argsAt = message.find("\"arguments\"");
-        const std::string args = argsAt == std::string::npos ? std::string("{}") : message.substr(argsAt);
-        const std::string text = callTool(name, args);
-        writeMessage(std::string("{\"jsonrpc\":\"2.0\",\"id\":") + id + ",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"" +
-                     jsonEscape(text) + "\"}]}}");
-        return;
+        respond(id, "\"result\":{\"tools\":" + toolList() + "}");
     }
-    if (id != "null")
+    else if (method->text == "tools/call")
     {
-        writeMessage(std::string("{\"jsonrpc\":\"2.0\",\"id\":") + id +
-                     ",\"error\":{\"code\":-32601,\"message\":\"method not found\"}}");
+        const Json* params = request.find("params");
+        const Json* name = params != nullptr ? params->find("name") : nullptr;
+        const std::string tool = name != nullptr ? name->text : "";
+        const std::string text = callTool(tool, params != nullptr ? params->find("arguments") : nullptr);
+        const bool failed = text.rfind("{\"ok\":true", 0) != 0;
+        const bool shows = !failed && (tool == "browser_screenshot" || tool == "browser_wait");
+        respond(id, "\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"" + jsonEscape(text) + "\"}" +
+                        (shows ? imageBlock(text) : std::string()) + "],\"isError\":" +
+                        (failed ? "true" : "false") + "}");
+    }
+    else
+    {
+        respond(id, "\"error\":{\"code\":-32601,\"message\":\"method not found\"}");
     }
 }
 
