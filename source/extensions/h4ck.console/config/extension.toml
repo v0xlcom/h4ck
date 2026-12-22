@@ -8,6 +8,7 @@ category = "h4ck"
 "omni.ui" = {}
 "omni.kit.mainwindow" = {}
 "omni.kit.menu.utils" = {}
+"omni.kit.quicklayout" = {}
 "omni.kit.window.console" = {}
 
 [[python.module]]

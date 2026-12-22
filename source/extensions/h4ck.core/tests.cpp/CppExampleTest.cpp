@@ -70,6 +70,24 @@ TEST_SUITE("h4ck.core")
         CHECK(api->closeSession(session));
     }
 
+    TEST_CASE("taller resize after narrower scrollback does not hang")
+    {
+        h4ck::IHarness* api = harness();
+        REQUIRE(api != nullptr);
+        const int session = api->spawn(nullptr);
+        REQUIRE(session > 0);
+        REQUIRE(waitFor(api, session, "$", 3000));
+        CHECK(api->resize(session, 24, 40));
+        const char fill[] = "seq 1 80\n";
+        CHECK(api->writeBytes(session, fill, static_cast<int>(sizeof fill) - 1));
+        CHECK(waitFor(api, session, "80", 3000));
+        CHECK(api->resize(session, 40, 120));
+        const char size[] = "stty size\n";
+        CHECK(api->writeBytes(session, size, static_cast<int>(sizeof size) - 1));
+        CHECK(waitFor(api, session, "40 120", 3000));
+        CHECK(api->closeSession(session));
+    }
+
     TEST_CASE("ctrl+c stops sleep")
     {
         h4ck::IHarness* api = harness();

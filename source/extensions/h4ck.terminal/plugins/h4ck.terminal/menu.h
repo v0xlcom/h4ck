@@ -9,7 +9,7 @@ namespace h4ck
 
 inline constexpr const char* kHideKeepsShell = "/exts/h4ck/terminals/hideDepth";
 
-// Programmatic hide (window hide, layout restore). The tab close button does not use this.
+// Programmatic hide (window hide). The tab close button does not use this.
 struct HideKeepsShell
 {
     carb::settings::ISettings* settings = nullptr;
@@ -44,8 +44,5 @@ struct HideKeepsShell
 
 void installAppMenu(IHarness* harness);
 void removeAppMenu();
-bool layoutFileExists();
-void saveDefaultLayout();
-void requestLayoutReapplyAfterShellRestore();
 
 } // namespace h4ck

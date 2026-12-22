@@ -23,7 +23,7 @@ project_ext_plugin(ext, "h4ck.browser.plugin")
         "%{root}/_build/linux-x86_64/release/extsbuild/omni.ui/bin",
         "/usr/lib/x86_64-linux-gnu",
     }
-    links { "omni.ui", "X11", "Xext" }
+    links { "omni.ui", "X11", "Xext", "Xtst", "png" }
 
     -- Carbonite's SharedMemory implementation can trigger a GCC
     -- -Wmaybe-uninitialized warning when IEventDispatcher::observeEvent() is

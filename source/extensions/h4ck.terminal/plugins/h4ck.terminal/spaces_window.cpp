@@ -209,8 +209,9 @@ public:
 
     void onShutdown() override
     {
-        h4ck::saveDefaultLayout();
-        if (m_harness != nullptr)
+        auto* settings = carb::getCachedInterface<carb::settings::ISettings>();
+        const bool testing = settings != nullptr && settings->getAsBool("/app/isTestRun");
+        if (!testing && m_harness != nullptr)
         {
             m_harness->saveShells();
         }
@@ -282,6 +283,7 @@ private:
         char title[256];
         if (m_harness->takeWindowRequest(action, static_cast<int>(sizeof action), title, static_cast<int>(sizeof title)) == 0)
         {
+            dropConsoleCommand();
             return;
         }
         const std::string op = action;
@@ -338,8 +340,72 @@ private:
                 result = "{\"ok\":true}\n";
             }
         }
+        else if (op == "app.quit" || op == "app.reload")
+        {
+            m_harness->finishWindowRequest("{\"ok\":true}\n");
+            if (op == "app.reload")
+            {
+                // The same flag the console's Reload button sets.
+                if (auto* settings = carb::getCachedInterface<carb::settings::ISettings>())
+                {
+                    settings->setBool("/exts/h4ck/menu/reload", true);
+                }
+            }
+            else if (auto* app = carb::getCachedInterface<omni::kit::IApp>())
+            {
+                app->postQuit(0);
+            }
+            return;
+        }
+        else if (op == "layout.save" || op.rfind("console.", 0) == 0)
+        {
+            if (!runConsoleCommand(op, result))
+            {
+                return;
+            }
+        }
         m_harness->finishWindowRequest(result.c_str());
     }
+
+    // h4ck.console answers these in Python on a later frame, so the request stays pending until then.
+    bool runConsoleCommand(const std::string& name, std::string& result)
+    {
+        auto* settings = carb::getCachedInterface<carb::settings::ISettings>();
+        if (settings == nullptr)
+        {
+            return false;
+        }
+        if (!m_commandSent)
+        {
+            settings->setString("/exts/h4ck/command/result", "");
+            settings->setString("/exts/h4ck/command/name", name.c_str());
+            m_commandSent = true;
+            return false;
+        }
+        const char* reply = settings->getStringBuffer("/exts/h4ck/command/result");
+        if (reply == nullptr || reply[0] == '\0')
+        {
+            return false;
+        }
+        result = std::string(reply) + "\n";
+        dropConsoleCommand();
+        return true;
+    }
+
+    void dropConsoleCommand()
+    {
+        if (!m_commandSent)
+        {
+            return;
+        }
+        m_commandSent = false;
+        if (auto* settings = carb::getCachedInterface<carb::settings::ISettings>())
+        {
+            settings->setString("/exts/h4ck/command/name", "");
+        }
+    }
+
+    bool m_commandSent = false;
 
     static bool restoreDelayed(h4ck::IHarness* harness)
     {

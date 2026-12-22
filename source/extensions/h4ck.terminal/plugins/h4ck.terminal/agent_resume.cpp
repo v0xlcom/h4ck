@@ -689,7 +689,6 @@ static bool restoreShellsJson(h4ck::IHarness* harness)
     }
     harness->selectSession(frontId);
     g_shellsJsonRestored = true;
-    h4ck::requestLayoutReapplyAfterShellRestore();
     CARB_LOG_INFO("h4ck: restored %zu shells", opened.size());
     return true;
 }

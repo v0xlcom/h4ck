@@ -681,7 +681,10 @@ static void resize_buffer(VTermScreen *screen, int bufidx, int new_rows, int new
         break;
 
       VTermPos pos = { .row = new_row };
-      for(pos.col = 0; pos.col < old_cols && pos.col < new_cols; pos.col += screen->sb_buffer[pos.col].width) {
+      for(pos.col = 0; pos.col < old_cols && pos.col < new_cols; ) {
+        int step = screen->sb_buffer[pos.col].width;
+        if(step < 1)
+          step = 1;
         VTermScreenCell *src = &screen->sb_buffer[pos.col];
         ScreenCell *dst = &new_buffer[pos.row * new_cols + pos.col];
 
@@ -707,6 +710,7 @@ static void resize_buffer(VTermScreen *screen, int bufidx, int new_rows, int new
 
         if(src->width == 2 && pos.col < (new_cols-1))
           (dst + 1)->chars[0] = (uint32_t) -1;
+        pos.col += step;
       }
       for( ; pos.col < new_cols; pos.col++)
         clearcell(screen, &new_buffer[pos.row * new_cols + pos.col]);

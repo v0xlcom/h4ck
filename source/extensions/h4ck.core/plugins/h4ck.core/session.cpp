@@ -101,9 +101,22 @@ int onPopLine(int cols, VTermScreenCell* cells, void* user)
     const std::vector<VTermScreenCell>& line = session->scrollback.back();
     const int n = cols < static_cast<int>(line.size()) ? cols : static_cast<int>(line.size());
     std::memcpy(cells, line.data(), static_cast<size_t>(n) * sizeof(VTermScreenCell));
+    // libvterm walks a popped row by cell.width. A zero-padded cell never advances.
+    for (int i = 0; i < n; ++i)
+    {
+        if (cells[i].width < 1)
+        {
+            cells[i].width = 1;
+        }
+    }
     if (n < cols)
     {
-        std::memset(cells + n, 0, static_cast<size_t>(cols - n) * sizeof(VTermScreenCell));
+        VTermScreenCell blank{};
+        blank.width = 1;
+        for (int i = n; i < cols; ++i)
+        {
+            cells[i] = blank;
+        }
     }
     session->scrollback.pop_back();
     return 1;

@@ -3,8 +3,6 @@
 #include <h4ck/core/IHarness.h>
 
 #include <carb/Framework.h>
-#include <carb/dictionary/IDictionary.h>
-#include <carb/dictionary/ISerializer.h>
 #include <carb/eventdispatcher/IEventDispatcher.h>
 #include <carb/logging/Log.h>
 #include <carb/settings/ISettings.h>
@@ -30,10 +28,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
-#include <fstream>
 #include <spawn.h>
 #include <string>
-#include <sys/stat.h>
 #include <unistd.h>
 
 extern char** environ;
@@ -45,7 +41,6 @@ std::shared_ptr<omni::ui::Window> g_menuWindow;
 carb::eventdispatcher::ObserverGuard g_layoutTick;
 bool g_layoutDone = false;
 bool g_consoleDocked = false;
-bool g_consolePlaced = false;
 bool g_reloading = false;
 bool g_titleSet = false;
 int g_layoutReady = 0;
@@ -53,133 +48,13 @@ int g_menuPhase = 0;
 int g_menuDocks = 0;
 int g_consoleTries = 0;
 int g_consoleFrame = 0;
+bool g_consoleWasVisible = false;
 bool g_menuLogged = false;
 
-std::string layoutPath()
-{
-    const char* home = std::getenv("HOME");
-    const std::string root = home != nullptr && home[0] != '\0' ? home : "/tmp";
-    const std::string dir = root + "/.local/share/h4ck";
-    mkdir((root + "/.local").c_str(), 0755);
-    mkdir((root + "/.local/share").c_str(), 0755);
-    mkdir(dir.c_str(), 0755);
-    return dir + "/layout.json";
-}
-
-const char* positionName(omni::ui::WindowHandle::DockPosition position)
-{
-    using DockPosition = omni::ui::WindowHandle::DockPosition;
-    switch (position)
-    {
-        case DockPosition::eLeft: return "left";
-        case DockPosition::eRight: return "right";
-        case DockPosition::eTop: return "top";
-        case DockPosition::eBottom: return "bottom";
-        default: return "";
-    }
-}
-
-bool positionFromName(const char* name, omni::ui::WindowHandle::DockPosition& position)
-{
-    using DockPosition = omni::ui::WindowHandle::DockPosition;
-    if (name == nullptr)
-    {
-        return false;
-    }
-    if (std::strcmp(name, "left") == 0)
-    {
-        position = DockPosition::eLeft;
-        return true;
-    }
-    if (std::strcmp(name, "right") == 0)
-    {
-        position = DockPosition::eRight;
-        return true;
-    }
-    if (std::strcmp(name, "top") == 0)
-    {
-        position = DockPosition::eTop;
-        return true;
-    }
-    if (std::strcmp(name, "bottom") == 0)
-    {
-        position = DockPosition::eBottom;
-        return true;
-    }
-    return false;
-}
-
-constexpr const char* kReapplyAfterShellRestore = "/exts/h4ck/layout/reapplyAfterShellRestore";
-constexpr const char* kLayoutReady = "/exts/h4ck/layout/ready";
-constexpr const char* kHasTerminal = "/exts/h4ck/layout/hasTerminal";
-constexpr const char* kTerminalDocked = "/exts/h4ck/layout/terminalDocked";
-constexpr const char* kTerminalRatio = "/exts/h4ck/layout/terminalRatio";
-constexpr const char* kTerminalPosition = "/exts/h4ck/layout/terminalPosition";
-constexpr const char* kTerminalX = "/exts/h4ck/layout/terminalX";
-constexpr const char* kTerminalY = "/exts/h4ck/layout/terminalY";
-constexpr const char* kTerminalW = "/exts/h4ck/layout/terminalW";
-constexpr const char* kTerminalH = "/exts/h4ck/layout/terminalH";
-constexpr const char* kHasConsole = "/exts/h4ck/layout/hasConsole";
-constexpr const char* kConsoleDocked = "/exts/h4ck/layout/consoleDocked";
-constexpr const char* kConsoleRatio = "/exts/h4ck/layout/consoleRatio";
-constexpr const char* kConsolePosition = "/exts/h4ck/layout/consolePosition";
-constexpr const char* kConsoleX = "/exts/h4ck/layout/consoleX";
-constexpr const char* kConsoleY = "/exts/h4ck/layout/consoleY";
-constexpr const char* kConsoleW = "/exts/h4ck/layout/consoleW";
-constexpr const char* kConsoleH = "/exts/h4ck/layout/consoleH";
-
-void publishLayout(bool hasTerminal,
-                   bool terminalDocked,
-                   float terminalRatio,
-                   const char* terminalPosition,
-                   float tx,
-                   float ty,
-                   float tw,
-                   float th,
-                   bool hasConsole,
-                   bool consoleDocked,
-                   float consoleRatio,
-                   const char* consolePosition,
-                   float cx,
-                   float cy,
-                   float cw,
-                   float ch)
+bool testRun()
 {
     auto* settings = carb::getCachedInterface<carb::settings::ISettings>();
-    if (settings == nullptr)
-    {
-        return;
-    }
-    settings->setBool(kLayoutReady, true);
-    settings->setBool(kHasTerminal, hasTerminal);
-    settings->setBool(kTerminalDocked, terminalDocked);
-    settings->setFloat(kTerminalRatio, terminalRatio);
-    settings->setString(kTerminalPosition, terminalPosition != nullptr ? terminalPosition : "right");
-    settings->setFloat(kTerminalX, tx);
-    settings->setFloat(kTerminalY, ty);
-    settings->setFloat(kTerminalW, tw);
-    settings->setFloat(kTerminalH, th);
-    settings->setBool(kHasConsole, hasConsole);
-    settings->setBool(kConsoleDocked, consoleDocked);
-    settings->setFloat(kConsoleRatio, consoleRatio);
-    settings->setString(kConsolePosition, consolePosition != nullptr ? consolePosition : "bottom");
-    settings->setFloat(kConsoleX, cx);
-    settings->setFloat(kConsoleY, cy);
-    settings->setFloat(kConsoleW, cw);
-    settings->setFloat(kConsoleH, ch);
-}
-
-float clampRatio(float ratio)
-{
-    if (ratio < 0.05f)
-    {
-        return 0.05f;
-    }
-    if (ratio > 0.95f)
-    {
-        return 0.95f;
-    }
-    return ratio;
+    return settings != nullptr && settings->getAsBool("/app/isTestRun");
 }
 
 std::shared_ptr<omni::ui::Window> asWindow(const std::shared_ptr<omni::ui::WindowHandle>& handle)
@@ -191,25 +66,6 @@ bool reservedWindow(const std::string& title)
 {
     return title.empty() || title == "DockSpace" || title == "Terminal" || title == "Console" || title == "Browser" ||
            title == "h4ck" || title.rfind("Debug", 0) == 0;
-}
-
-void dockExtraShellTabs(const std::shared_ptr<omni::ui::WindowHandle>& anchor)
-{
-    if (!anchor)
-    {
-        return;
-    }
-    for (const auto& handle : omni::ui::Workspace::getWindows())
-    {
-        if (!handle || handle == anchor || reservedWindow(handle->getTitle()))
-        {
-            continue;
-        }
-        if (handle->getDockId() != anchor->getDockId())
-        {
-            handle->dockIn(anchor, omni::ui::WindowHandle::DockPosition::eSame, 0.5f);
-        }
-    }
 }
 
 std::shared_ptr<omni::ui::WindowHandle> findShellWindow()
@@ -234,83 +90,6 @@ std::shared_ptr<omni::ui::WindowHandle> findShellWindow()
     return hidden;
 }
 
-bool nodeContains(uint32_t node, uint32_t target, int depth)
-{
-    if (depth > 16 || node == 0)
-    {
-        return false;
-    }
-    if (node == target)
-    {
-        return true;
-    }
-    uint32_t first = 0;
-    uint32_t second = 0;
-    if (!omni::ui::Workspace::getDockNodeChildrenId(node, first, second))
-    {
-        return false;
-    }
-    return nodeContains(first, target, depth + 1) || nodeContains(second, target, depth + 1);
-}
-
-bool findSplit(uint32_t moved, uint32_t other, omni::ui::WindowHandle::DockPosition& position, float& ratio)
-{
-    uint32_t node = moved;
-    for (int depth = 0; depth < 16; ++depth)
-    {
-        const uint32_t parent = omni::ui::Workspace::getParentDockId(node);
-        if (parent == 0 || parent == node)
-        {
-            return false;
-        }
-        uint32_t first = 0;
-        uint32_t second = 0;
-        if (!omni::ui::Workspace::getDockNodeChildrenId(parent, first, second))
-        {
-            return false;
-        }
-        const uint32_t sibling = node == first ? second : first;
-        if (sibling == other || nodeContains(sibling, other, 0))
-        {
-            position = omni::ui::Workspace::getDockPosition(node);
-            const float movedW = omni::ui::Workspace::getDockIdWidth(node);
-            const float otherW = omni::ui::Workspace::getDockIdWidth(sibling);
-            const float movedH = omni::ui::Workspace::getDockIdHeight(node);
-            const float otherH = omni::ui::Workspace::getDockIdHeight(sibling);
-            float share = 0.5f;
-            if (position == omni::ui::WindowHandle::DockPosition::eLeft ||
-                position == omni::ui::WindowHandle::DockPosition::eRight)
-            {
-                const float sum = movedW + otherW;
-                if (sum > 1.f)
-                {
-                    share = movedW / sum;
-                }
-            }
-            else if (position == omni::ui::WindowHandle::DockPosition::eTop ||
-                     position == omni::ui::WindowHandle::DockPosition::eBottom)
-            {
-                const float sum = movedH + otherH;
-                if (sum > 1.f)
-                {
-                    share = movedH / sum;
-                }
-            }
-            else
-            {
-                return false;
-            }
-            ratio = clampRatio(share);
-            return true;
-        }
-        node = parent;
-    }
-    return false;
-}
-
-bool saveLayoutFile(bool announce = true);
-bool applyLayoutFile();
-void autosaveLayout();
 void autosaveShells();
 void reloadApp();
 void dockConsole();
@@ -322,11 +101,6 @@ void pollMenuCommands()
     {
         return;
     }
-    if (settings->getAsBool("/exts/h4ck/menu/saveLayout"))
-    {
-        settings->setBool("/exts/h4ck/menu/saveLayout", false);
-        saveLayoutFile();
-    }
     if (settings->getAsBool("/exts/h4ck/menu/reload"))
     {
         settings->setBool("/exts/h4ck/menu/reload", false);
@@ -334,263 +108,11 @@ void pollMenuCommands()
     }
 }
 
-struct Pane
-{
-    bool visible = true;
-    float x = 0.f;
-    float y = 0.f;
-    float width = 0.f;
-    float height = 0.f;
-    bool docked = false;
-    int dockOrder = 0;
-    bool selected = false;
-};
-
-bool readBool(carb::dictionary::IDictionary* dict, const carb::dictionary::Item* root, const char* path, bool& out)
-{
-    const carb::dictionary::Item* item = dict->getItem(root, path);
-    if (item == nullptr)
-    {
-        return false;
-    }
-    out = dict->getAsBool(item);
-    return true;
-}
-
-bool readFloat(carb::dictionary::IDictionary* dict, const carb::dictionary::Item* root, const char* path, float& out)
-{
-    const carb::dictionary::Item* item = dict->getItem(root, path);
-    if (item == nullptr)
-    {
-        return false;
-    }
-    out = dict->getAsFloat(item);
-    return true;
-}
-
-bool readInt(carb::dictionary::IDictionary* dict, const carb::dictionary::Item* root, const char* path, int& out)
-{
-    const carb::dictionary::Item* item = dict->getItem(root, path);
-    if (item == nullptr)
-    {
-        return false;
-    }
-    out = dict->getAsInt(item);
-    return true;
-}
-
-bool readPane(carb::dictionary::IDictionary* dict, const carb::dictionary::Item* root, const char* prefix, Pane& pane)
-{
-    const std::string base = prefix;
-    int order = 0;
-    if (!readBool(dict, root, (base + "/visible").c_str(), pane.visible) ||
-        !readFloat(dict, root, (base + "/x").c_str(), pane.x) ||
-        !readFloat(dict, root, (base + "/y").c_str(), pane.y) ||
-        !readFloat(dict, root, (base + "/width").c_str(), pane.width) ||
-        !readFloat(dict, root, (base + "/height").c_str(), pane.height) ||
-        !readBool(dict, root, (base + "/docked").c_str(), pane.docked) ||
-        !readInt(dict, root, (base + "/dockOrder").c_str(), order) ||
-        !readBool(dict, root, (base + "/selected").c_str(), pane.selected))
-    {
-        return false;
-    }
-    pane.dockOrder = order;
-    return true;
-}
-
-void writePane(carb::dictionary::IDictionary* dict, carb::dictionary::Item* root, const char* prefix, const Pane& pane)
-{
-    const std::string base = prefix;
-    dict->makeBoolAtPath(root, (base + "/visible").c_str(), pane.visible);
-    dict->makeFloatAtPath(root, (base + "/x").c_str(), pane.x);
-    dict->makeFloatAtPath(root, (base + "/y").c_str(), pane.y);
-    dict->makeFloatAtPath(root, (base + "/width").c_str(), pane.width);
-    dict->makeFloatAtPath(root, (base + "/height").c_str(), pane.height);
-    dict->makeBoolAtPath(root, (base + "/docked").c_str(), pane.docked);
-    dict->makeIntAtPath(root, (base + "/dockOrder").c_str(), pane.dockOrder);
-    dict->makeBoolAtPath(root, (base + "/selected").c_str(), pane.selected);
-}
-
-Pane capturePane(const std::shared_ptr<omni::ui::WindowHandle>& handle)
-{
-    Pane pane;
-    pane.x = handle->getPositionX();
-    pane.y = handle->getPositionY();
-    pane.width = handle->getWidth();
-    pane.height = handle->getHeight();
-    pane.docked = handle->isDocked();
-    pane.dockOrder = handle->getDockOrder();
-    pane.selected = handle->isSelectedInDock();
-    auto window = asWindow(handle);
-    if (window)
-    {
-        pane.visible = window->isVisible();
-    }
-    return pane;
-}
-
-void placeFloating(const std::shared_ptr<omni::ui::WindowHandle>& handle, const Pane& pane)
-{
-    handle->undock();
-    handle->setPositionX(pane.x);
-    handle->setPositionY(pane.y);
-    if (pane.width > 1.f)
-    {
-        handle->setWidth(pane.width);
-    }
-    if (pane.height > 1.f)
-    {
-        handle->setHeight(pane.height);
-    }
-}
-
-void showPane(const char* title, const Pane& pane, const std::shared_ptr<omni::ui::WindowHandle>& handle)
-{
-    if (!pane.visible)
-    {
-        h4ck::HideKeepsShell keep;
-        omni::ui::Workspace::showWindow(title, false);
-        return;
-    }
-    omni::ui::Workspace::showWindow(title, true);
-    if (pane.selected && handle)
-    {
-        handle->focus();
-    }
-}
-
-bool saveLayoutFile(bool announce)
-{
-    auto spaces = omni::ui::Workspace::getWindow("Terminal");
-    auto terminal = findShellWindow();
-    if (!spaces)
-    {
-        CARB_LOG_WARN("h4ck layout: Terminal is not open");
-        return false;
-    }
-    auto* dict = carb::getCachedInterface<carb::dictionary::IDictionary>();
-    auto* framework = carb::getFramework();
-    if (dict == nullptr || framework == nullptr)
-    {
-        return false;
-    }
-    auto* serializer = framework->tryAcquireInterface<carb::dictionary::ISerializer>("carb.dictionary.serializer-json.plugin");
-    if (serializer == nullptr)
-    {
-        return false;
-    }
-    carb::dictionary::Item* root = dict->createItem(nullptr, "", carb::dictionary::ItemType::eDictionary);
-    auto* app = omni::kit::getDefaultAppWindow();
-    if (app != nullptr)
-    {
-        dict->makeIntAtPath(root, "appWidth", static_cast<int32_t>(app->getWidth()));
-        dict->makeIntAtPath(root, "appHeight", static_cast<int32_t>(app->getHeight()));
-    }
-    writePane(dict, root, "terminals", capturePane(spaces));
-    bool terminalDocked = false;
-    float terminalRatio = 0.78f;
-    const char* terminalPosition = "right";
-    float tx = 0.f;
-    float ty = 0.f;
-    float tw = 0.f;
-    float th = 0.f;
-    if (terminal)
-    {
-        const Pane terminalPane = capturePane(terminal);
-        writePane(dict, root, "terminal", terminalPane);
-        tx = terminalPane.x;
-        ty = terminalPane.y;
-        tw = terminalPane.width;
-        th = terminalPane.height;
-        terminalDocked = terminal->isDocked();
-        const bool bothDocked = spaces->isDocked() && terminalDocked;
-        const bool tabs = bothDocked && spaces->getDockId() != 0 && spaces->getDockId() == terminal->getDockId();
-        dict->makeBoolAtPath(root, "tabs", tabs);
-        if (bothDocked && !tabs)
-        {
-            omni::ui::WindowHandle::DockPosition position = omni::ui::WindowHandle::DockPosition::eRight;
-            float ratio = 0.78f;
-            if (findSplit(terminal->getDockId(), spaces->getDockId(), position, ratio))
-            {
-                terminalPosition = positionName(position);
-                terminalRatio = ratio;
-                dict->makeStringAtPath(root, "splitPosition", terminalPosition);
-                dict->makeFloatAtPath(root, "splitRatio", terminalRatio);
-            }
-        }
-    }
-    auto console = omni::ui::Workspace::getWindow("Console");
-    bool consoleDocked = false;
-    float consoleRatio = 0.22f;
-    const char* consolePosition = "bottom";
-    float cx = 0.f;
-    float cy = 0.f;
-    float cw = 0.f;
-    float ch = 0.f;
-    if (console)
-    {
-        const Pane consolePane = capturePane(console);
-        writePane(dict, root, "console", consolePane);
-        cx = consolePane.x;
-        cy = consolePane.y;
-        cw = consolePane.width;
-        ch = consolePane.height;
-        consoleDocked = console->isDocked();
-        if (consoleDocked)
-        {
-            omni::ui::WindowHandle::DockPosition position = omni::ui::WindowHandle::DockPosition::eBottom;
-            float ratio = 0.22f;
-            if (findSplit(console->getDockId(), spaces->getDockId(), position, ratio))
-            {
-                consolePosition = positionName(position);
-                consoleRatio = ratio;
-                dict->makeStringAtPath(root, "consoleSplit", consolePosition);
-                dict->makeFloatAtPath(root, "consoleRatio", consoleRatio);
-            }
-        }
-    }
-    auto browser = omni::ui::Workspace::getWindow("Browser");
-    if (browser)
-    {
-        writePane(dict, root, "browser", capturePane(browser));
-    }
-    publishLayout(terminal != nullptr, terminalDocked, terminalRatio, terminalPosition, tx, ty, tw, th, console != nullptr,
-                  consoleDocked, consoleRatio, consolePosition, cx, cy, cw, ch);
-    const char* text = serializer->createStringBufferFromDictionary(root, carb::dictionary::SerializerOptions(0));
-    dict->destroyItem(root);
-    if (text == nullptr)
-    {
-        return false;
-    }
-    const std::string path = layoutPath();
-    const std::string tmp = path + ".tmp";
-    FILE* file = std::fopen(tmp.c_str(), "w");
-    bool ok = false;
-    if (file != nullptr)
-    {
-        ok = std::fputs(text, file) >= 0 && std::fclose(file) == 0;
-        if (ok)
-        {
-            ok = std::rename(tmp.c_str(), path.c_str()) == 0;
-        }
-    }
-    serializer->destroyStringBuffer(text);
-    if (!ok)
-    {
-        CARB_LOG_WARN("h4ck layout: could not write %s", path.c_str());
-    }
-    else if (announce)
-    {
-        CARB_LOG_INFO("h4ck layout: saved %s", path.c_str());
-    }
-    return ok;
-}
-
 h4ck::IHarness* g_menuHarness = nullptr;
 
 void autosaveShells()
 {
-    if (g_menuHarness == nullptr || g_menuHarness->sessionCount() <= 0)
+    if (testRun() || g_menuHarness == nullptr || g_menuHarness->sessionCount() <= 0)
     {
         return;
     }
@@ -602,261 +124,6 @@ void autosaveShells()
     }
     last = now;
     g_menuHarness->saveShells();
-}
-
-void autosaveLayout()
-{
-    auto spaces = omni::ui::Workspace::getWindow("Terminal");
-    auto shell = findShellWindow();
-    if (!spaces || !shell || !spaces->isDocked() || !shell->isDocked())
-    {
-        return;
-    }
-    char signature[160];
-    std::snprintf(signature, sizeof signature, "%u:%u:%.0f:%.0f:%.0f:%.0f", spaces->getDockId(), shell->getDockId(),
-                  shell->getPositionX(), shell->getPositionY(), shell->getWidth(), shell->getHeight());
-    static std::string pending;
-    static std::string saved;
-    static int stable = 0;
-    if (signature == saved)
-    {
-        pending.clear();
-        stable = 0;
-        return;
-    }
-    if (pending != signature)
-    {
-        pending = signature;
-        stable = 0;
-        return;
-    }
-    if (++stable < 30)
-    {
-        return;
-    }
-    if (saveLayoutFile(false))
-    {
-        saved = pending;
-        pending.clear();
-        stable = 0;
-    }
-}
-
-void tryReapplyLayoutAfterShellRestore()
-{
-    auto* settings = carb::getCachedInterface<carb::settings::ISettings>();
-    if (settings == nullptr || !settings->getAsBool(kReapplyAfterShellRestore))
-    {
-        return;
-    }
-    auto spaces = omni::ui::Workspace::getWindow("Terminal");
-    auto shell = findShellWindow();
-    if (!spaces || !shell || !spaces->isDocked() || !shell->isDocked())
-    {
-        return;
-    }
-    static int stable = 0;
-    char signature[160];
-    std::snprintf(signature, sizeof signature, "%u:%u:%.0f:%.0f", spaces->getDockId(), shell->getDockId(),
-                  shell->getWidth(), shell->getHeight());
-    static std::string pending;
-    if (pending != signature)
-    {
-        pending = signature;
-        stable = 0;
-        return;
-    }
-    if (++stable < 30)
-    {
-        return;
-    }
-    if (applyLayoutFile())
-    {
-        settings->setBool(kReapplyAfterShellRestore, false);
-        pending.clear();
-        stable = 0;
-    }
-}
-
-bool applyLayoutFile()
-{
-    auto spaces = omni::ui::Workspace::getWindow("Terminal");
-    auto terminal = findShellWindow();
-    auto dock = omni::ui::Workspace::getWindow("DockSpace");
-    if (!spaces || !dock)
-    {
-        return false;
-    }
-    std::ifstream in(layoutPath());
-    if (!in)
-    {
-        return false;
-    }
-    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    auto* dict = carb::getCachedInterface<carb::dictionary::IDictionary>();
-    auto* framework = carb::getFramework();
-    if (dict == nullptr || framework == nullptr)
-    {
-        return false;
-    }
-    auto* serializer = framework->tryAcquireInterface<carb::dictionary::ISerializer>("carb.dictionary.serializer-json.plugin");
-    if (serializer == nullptr)
-    {
-        return false;
-    }
-    carb::dictionary::Item* root = serializer->createDictionaryFromStringBuffer(text.c_str(), text.size());
-    if (root == nullptr)
-    {
-        return false;
-    }
-    Pane spacesPane;
-    Pane terminalPane;
-    Pane consolePane;
-    Pane browserPane;
-    const bool spacesOk = readPane(dict, root, "terminals", spacesPane) || readPane(dict, root, "spaces", spacesPane);
-    const bool terminalOk = readPane(dict, root, "terminal", terminalPane);
-    const bool consoleOk = readPane(dict, root, "console", consolePane);
-    const bool browserOk = readPane(dict, root, "browser", browserPane);
-    const bool panes = spacesOk;
-    bool tabs = false;
-    readBool(dict, root, "tabs", tabs);
-    int appWidth = 0;
-    int appHeight = 0;
-    readInt(dict, root, "appWidth", appWidth);
-    readInt(dict, root, "appHeight", appHeight);
-    const carb::dictionary::Item* splitItem = dict->getItem(root, "splitPosition");
-    const char* splitName = splitItem != nullptr ? dict->getStringBuffer(splitItem) : nullptr;
-    omni::ui::WindowHandle::DockPosition splitPosition = omni::ui::WindowHandle::DockPosition::eRight;
-    const bool hasSplit = positionFromName(splitName, splitPosition);
-    float splitRatio = 0.78f;
-    if (hasSplit)
-    {
-        readFloat(dict, root, "splitRatio", splitRatio);
-        splitRatio = clampRatio(splitRatio);
-    }
-    float consoleRatio = 0.22f;
-    readFloat(dict, root, "consoleRatio", consoleRatio);
-    consoleRatio = clampRatio(consoleRatio);
-    const carb::dictionary::Item* consoleSplitItem = dict->getItem(root, "consoleSplit");
-    const char* consoleSplitBuffer = consoleSplitItem != nullptr ? dict->getStringBuffer(consoleSplitItem) : nullptr;
-    const std::string consoleSplitName = consoleSplitBuffer != nullptr ? consoleSplitBuffer : "bottom";
-    omni::ui::WindowHandle::DockPosition consolePosition = omni::ui::WindowHandle::DockPosition::eBottom;
-    const bool hasConsoleSplit = positionFromName(consoleSplitName.c_str(), consolePosition);
-    publishLayout(terminalOk, terminalOk && terminalPane.docked, splitRatio, splitName != nullptr ? splitName : "right",
-                  terminalPane.x, terminalPane.y, terminalPane.width, terminalPane.height, consoleOk, consoleOk && consolePane.docked,
-                  consoleRatio, consoleSplitName.c_str(), consolePane.x, consolePane.y, consolePane.width, consolePane.height);
-    dict->destroyItem(root);
-    if (!panes)
-    {
-        return false;
-    }
-    if (appWidth >= 200 && appHeight >= 200)
-    {
-        auto* app = omni::kit::getDefaultAppWindow();
-        if (app != nullptr)
-        {
-            app->resize(static_cast<uint32_t>(appWidth), static_cast<uint32_t>(appHeight));
-        }
-    }
-    const bool placeTerminal = terminal && terminalOk;
-    auto console = omni::ui::Workspace::getWindow("Console");
-    if (spacesPane.docked && placeTerminal && terminalPane.docked && tabs)
-    {
-        spaces->dockIn(dock, omni::ui::WindowHandle::DockPosition::eSame, 0.5f);
-        terminal->dockIn(spaces, omni::ui::WindowHandle::DockPosition::eSame, 0.5f);
-        spaces->setDockOrder(spacesPane.dockOrder);
-        terminal->setDockOrder(terminalPane.dockOrder);
-        dockExtraShellTabs(terminal);
-    }
-    else if (spacesPane.docked && placeTerminal && terminalPane.docked && hasSplit)
-    {
-        spaces->dockIn(dock, omni::ui::WindowHandle::DockPosition::eSame, 0.5f);
-        if (console && consoleOk && consolePane.docked && hasConsoleSplit)
-        {
-            console->dockIn(spaces, consolePosition, consoleRatio);
-            g_consolePlaced = console->isDocked();
-        }
-        terminal->dockIn(spaces, splitPosition, splitRatio);
-    }
-    else
-    {
-        if (spacesPane.docked)
-        {
-            spaces->dockIn(dock, omni::ui::WindowHandle::DockPosition::eSame, 0.5f);
-        }
-        else
-        {
-            placeFloating(spaces, spacesPane);
-        }
-        if (placeTerminal && terminalPane.docked)
-        {
-            terminal->dockIn(dock, omni::ui::WindowHandle::DockPosition::eSame, 0.5f);
-        }
-        else if (placeTerminal)
-        {
-            placeFloating(terminal, terminalPane);
-        }
-    }
-    showPane("Terminal", spacesPane, spaces);
-    if (placeTerminal)
-    {
-        const std::string title = terminal->getTitle();
-        showPane(title.c_str(), terminalPane, terminal);
-    }
-    if (console && consoleOk)
-    {
-        if (!g_consolePlaced)
-        {
-            if (consolePane.docked && hasConsoleSplit)
-            {
-                console->dockIn(dock, consolePosition, consoleRatio);
-                g_consolePlaced = console->isDocked();
-            }
-            else if (!consolePane.docked)
-            {
-                placeFloating(console, consolePane);
-                g_consolePlaced = true;
-            }
-        }
-        showPane("Console", consolePane, console);
-    }
-    auto browser = omni::ui::Workspace::getWindow("Browser");
-    if (browser && browserOk)
-    {
-        if (browserPane.docked)
-        {
-            browser->dockIn(spaces, omni::ui::WindowHandle::DockPosition::eSame, 0.5f);
-        }
-        else
-        {
-            placeFloating(browser, browserPane);
-        }
-        showPane("Browser", browserPane, browser);
-    }
-    return true;
-}
-
-void dockTerminalDefault()
-{
-    auto spaces = omni::ui::Workspace::getWindow("Terminal");
-    auto dock = omni::ui::Workspace::getWindow("DockSpace");
-    if (!spaces)
-    {
-        return;
-    }
-    if (dock)
-    {
-        dockConsole();
-        spaces->dockIn(dock, omni::ui::WindowHandle::DockPosition::eLeft, 0.22f);
-    }
-    else
-    {
-        auto window = asWindow(spaces);
-        if (window)
-        {
-            window->deferredDockIn("DockSpace");
-        }
-    }
 }
 
 void setAppTitle()
@@ -1174,9 +441,15 @@ void dockConsole()
     if (consoleSpansBottom())
     {
         g_consoleDocked = true;
-        g_consolePlaced = true;
         return;
     }
+    auto windowNow = asWindow(console);
+    const bool visibleNow = windowNow && windowNow->isVisible();
+    if (visibleNow && !g_consoleWasVisible)
+    {
+        g_consoleTries = 0;
+    }
+    g_consoleWasVisible = visibleNow;
     if (g_consoleTries >= 6 || (++g_consoleFrame % 15) != 1)
     {
         return;
@@ -1195,26 +468,24 @@ void dockConsole()
         return;
     }
     ++g_consoleTries;
-    float ratio = 0.5f;
-    omni::ui::WindowHandle::DockPosition position = omni::ui::WindowHandle::DockPosition::eBottom;
+    console->dockIn(anchor, omni::ui::WindowHandle::DockPosition::eBottom, 0.5f);
+}
+
+// h4ck.console is loading the saved layout. Docking anything now would undo it.
+bool restoringSavedLayout()
+{
     auto* settings = carb::getCachedInterface<carb::settings::ISettings>();
-    if (settings != nullptr && settings->getAsBool(kLayoutReady) && settings->getAsBool(kHasConsole) &&
-        settings->getAsBool(kConsoleDocked))
+    if (settings == nullptr || !settings->getAsBool("/exts/h4ck/layout/restoring"))
     {
-        const float saved = settings->getAsFloat(kConsoleRatio);
-        if (saved >= 0.05f && saved <= 0.95f)
-        {
-            ratio = saved;
-        }
-        const char* name = settings->getStringBuffer(kConsolePosition);
-        positionFromName(name, position);
+        return false;
     }
-    console->dockIn(anchor, position, ratio);
-    auto window = asWindow(console);
-    if (window)
-    {
-        window->setVisible(true);
-    }
+    // The saved layout places Terminal and Console, so the default docking is not needed afterwards.
+    g_layoutDone = true;
+    g_consoleTries = 6;
+    auto console = omni::ui::Workspace::getWindow("Console");
+    auto window = console ? asWindow(console) : nullptr;
+    g_consoleWasVisible = window && window->isVisible();
+    return true;
 }
 
 void tickLayout()
@@ -1225,6 +496,10 @@ void tickLayout()
     {
         buildMenuBar();
     }
+    if (restoringSavedLayout())
+    {
+        return;
+    }
     if (!g_layoutDone)
     {
         auto spaces = omni::ui::Workspace::getWindow("Terminal");
@@ -1233,17 +508,7 @@ void tickLayout()
         {
             if (g_layoutReady == 2)
             {
-                if (!h4ck::layoutFileExists() || !applyLayoutFile())
-                {
-                    if (h4ck::layoutFileExists())
-                    {
-                        dockTerminalDefault();
-                    }
-                    else
-                    {
-                        dockDefault();
-                    }
-                }
+                dockDefault();
             }
             else if (!spaces->isDocked())
             {
@@ -1261,9 +526,7 @@ void tickLayout()
     {
         hideMenuChrome();
         logMenuOnce();
-        autosaveLayout();
         autosaveShells();
-        tryReapplyLayoutAfterShellRestore();
     }
     else
     {
@@ -1275,14 +538,6 @@ void tickLayout()
 
 namespace h4ck
 {
-
-bool layoutFileExists()
-{
-    struct stat info
-    {
-    };
-    return stat(layoutPath().c_str(), &info) == 0 && S_ISREG(info.st_mode);
-}
 
 void installAppMenu(IHarness* harness)
 {
@@ -1302,20 +557,6 @@ void removeAppMenu()
     {
         g_menuWindow->destroy();
         g_menuWindow.reset();
-    }
-}
-
-void saveDefaultLayout()
-{
-    saveLayoutFile(false);
-}
-
-void requestLayoutReapplyAfterShellRestore()
-{
-    auto* settings = carb::getCachedInterface<carb::settings::ISettings>();
-    if (settings != nullptr)
-    {
-        settings->setBool(kReapplyAfterShellRestore, true);
     }
 }
 

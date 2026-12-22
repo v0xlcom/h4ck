@@ -1,5 +1,7 @@
 #include <h4ck/core/IHarness.h>
 
+#include "nested_input.h"
+
 #include <carb/PluginUtils.h>
 #include <carb/eventdispatcher/IEventDispatcher.h>
 #include <carb/logging/Log.h>
@@ -18,6 +20,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -28,6 +31,7 @@
 #include <spawn.h>
 #include <sstream>
 #include <string>
+#include <dirent.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -35,6 +39,65 @@
 #include <vector>
 
 extern char** environ;
+
+namespace
+{
+Display* g_nestedErrorDisplay = nullptr;
+XErrorHandler g_prevXError = nullptr;
+bool g_nestedHandlerInstalled = false;
+
+int nestedXErrorHandler(Display* dpy, XErrorEvent* event)
+{
+    if (g_nestedErrorDisplay != nullptr && dpy == g_nestedErrorDisplay)
+    {
+        return 0;
+    }
+    if (g_prevXError != nullptr && g_prevXError != nestedXErrorHandler)
+    {
+        return g_prevXError(dpy, event);
+    }
+    return 0;
+}
+
+// Xlib calls exit() when a connection drops, and Kit segfaults on the way out. For the nested
+// display both handlers return instead: the connection stays dead, later calls on it fail, and
+// XCloseDisplay is safe. Other displays keep the previous behaviour.
+Display* g_nestedIODisplay = nullptr;
+XIOErrorHandler g_prevXIOError = nullptr;
+
+int nestedXIOErrorHandler(Display* dpy)
+{
+    if (dpy != g_nestedIODisplay && g_prevXIOError != nullptr)
+    {
+        return g_prevXIOError(dpy);
+    }
+    return 0;
+}
+
+void keepRunningWithoutNested(Display*, void*)
+{
+}
+
+void guardNestedDisplay(Display* dpy)
+{
+    g_nestedIODisplay = dpy;
+    const XIOErrorHandler previous = XSetIOErrorHandler(nestedXIOErrorHandler);
+    if (previous != nestedXIOErrorHandler)
+    {
+        g_prevXIOError = previous;
+    }
+    XSetIOErrorExitHandler(dpy, keepRunningWithoutNested, nullptr);
+}
+
+void installNestedXErrorHandler()
+{
+    if (!g_nestedHandlerInstalled)
+    {
+        g_prevXError = XSetErrorHandler(nestedXErrorHandler);
+        g_nestedHandlerInstalled = true;
+    }
+}
+}
 
 #ifndef SYS_pidfd_open
 #define SYS_pidfd_open 434
@@ -279,6 +342,22 @@ std::string resolveBrowser()
     return "/usr/bin/firefox";
 }
 
+// Xephyr has no GPU, so Firefox inside it renders in software unless VirtualGL
+// renders on the host GPU. Returns vglrun, or empty to start the browser as is.
+std::string resolveVirtualGl(const std::string& browser)
+{
+    if (browser.substr(browser.rfind('/') + 1).find("firefox") == std::string::npos)
+    {
+        return {};
+    }
+    const std::string vglrun = findOnPath("vglrun");
+    if (vglrun.empty())
+    {
+        CARB_LOG_WARN("h4ck.browser: vglrun not found, the browser renders in software");
+    }
+    return vglrun;
+}
+
 int pickDisplay()
 {
     for (int n = 20; n < 80; ++n)
@@ -320,6 +399,70 @@ void killGroup(pid_t pgid, int signal)
     }
 }
 
+bool h4ckKitRunning()
+{
+    DIR* proc = opendir("/proc");
+    if (proc == nullptr)
+    {
+        return false;
+    }
+    bool found = false;
+    while (const dirent* entry = readdir(proc))
+    {
+        if (entry->d_name[0] < '1' || entry->d_name[0] > '9')
+        {
+            continue;
+        }
+        const std::string path = std::string("/proc/") + entry->d_name + "/cmdline";
+        FILE* file = std::fopen(path.c_str(), "rb");
+        if (file == nullptr)
+        {
+            continue;
+        }
+        char buffer[512];
+        const size_t n = std::fread(buffer, 1, sizeof buffer - 1, file);
+        std::fclose(file);
+        if (n == 0)
+        {
+            continue;
+        }
+        buffer[n] = '\0';
+        bool hasKit = false;
+        bool hasApp = false;
+        for (size_t i = 0; i < n; ++i)
+        {
+            if (buffer[i] == '\0')
+            {
+                continue;
+            }
+            if (std::strstr(buffer + i, "kit") != nullptr)
+            {
+                hasKit = true;
+            }
+            if (std::strstr(buffer + i, "h4ck.app") != nullptr)
+            {
+                hasApp = true;
+            }
+        }
+        if (hasKit && hasApp)
+        {
+            found = true;
+            break;
+        }
+    }
+    closedir(proc);
+    return found;
+}
+
+void reclaimOrphanHarnessSocket()
+{
+    if (h4ckKitRunning())
+    {
+        return;
+    }
+    ::unlink("/tmp/h4ck.sock");
+}
+
 void waitPid(pid_t pid, int millis)
 {
     if (pid <= 1)
@@ -358,6 +501,7 @@ void cleanupStale()
     int browser = 0;
     if (std::sscanf(text.c_str(), "%d %d %d %d", &display, &pgid, &xephyr, &browser) < 2)
     {
+        reclaimOrphanHarnessSocket();
         return;
     }
     const bool groupAlive = processAlive(static_cast<pid_t>(pgid)) || processAlive(static_cast<pid_t>(xephyr)) ||
@@ -385,6 +529,7 @@ void cleanupStale()
         }
     }
     clearSessionFile();
+    reclaimOrphanHarnessSocket();
 }
 
 bool waitForSocket(int display, int millis)
@@ -454,6 +599,9 @@ pid_t spawnArgv(const char* path, char* const argv[], char** env, pid_t pgroup, 
         flags = static_cast<short>(flags | POSIX_SPAWN_SETPGROUP);
         posix_spawnattr_setpgroup(&attr, pgroup);
     }
+#ifdef POSIX_SPAWN_CLOEXEC_DEFAULT
+    flags = static_cast<short>(flags | POSIX_SPAWN_CLOEXEC_DEFAULT);
+#endif
     posix_spawnattr_setflags(&attr, flags);
     pid_t child = 0;
     const int rc = posix_spawnp(&child, path, &actions, &attr, argv, env != nullptr ? env : environ);
@@ -468,8 +616,10 @@ public:
     void onStartup(const char*) override
     {
         m_harness = carb::getCachedInterface<h4ck::IHarness>();
+        installNestedXErrorHandler();
         cleanupStale();
         m_browserBin = resolveBrowser();
+        m_vglrun = resolveVirtualGl(m_browserBin);
         auto* dispatcher = carb::getCachedInterface<carb::eventdispatcher::IEventDispatcher>();
         if (dispatcher != nullptr)
         {
@@ -503,11 +653,9 @@ public:
         unmapChild();
         stopProcesses();
         destroyChild();
-        if (m_window)
-        {
-            m_window->destroy();
-            m_window.reset();
-        }
+        // Leave the Browser window alive so h4ck.terminal can still save its
+        // layout after this extension has stopped Xephyr and Firefox.
+        m_window.reset();
         if (m_dpy != nullptr)
         {
             XCloseDisplay(m_dpy);
@@ -529,7 +677,7 @@ private:
         m_window->setPaddingY(0.f);
         m_window->setWidth(960);
         m_window->setHeight(700);
-        m_window->setExclusiveKeyboard(true);
+        m_window->setExclusiveKeyboard(false);
         m_window->setFocusPolicy(omni::ui::Window::FocusPolicy::eFocusOnAnyMouseDown);
         m_window->setRasterPolicy(omni::ui::RasterPolicy::eNever);
         auto frame = m_window->getFrame();
@@ -643,7 +791,25 @@ private:
         return m_window->isSelectedInDock();
     }
 
+    // The page stays visible while the top bar is used. Top bar menus open at the
+    // top left, away from the page, so they do not need to hide it.
     bool menuOpen() const
+    {
+        return false;
+    }
+
+    float dpiScale() const
+    {
+        const float scale = omni::ui::Workspace::getDpiScale();
+        return scale > 0.1f ? scale : 1.f;
+    }
+
+    int chromeHeight() const
+    {
+        return static_cast<int>(std::ceil(28.f * dpiScale()));
+    }
+
+    bool queryPointer(int& winX, int& winY, unsigned& mask) const
     {
         if (m_dpy == nullptr || m_kitWindow == 0)
         {
@@ -653,23 +819,11 @@ private:
         Window childRet = 0;
         int rootX = 0;
         int rootY = 0;
-        int winX = 0;
-        int winY = 0;
-        unsigned mask = 0;
         if (!XQueryPointer(m_dpy, m_kitWindow, &rootRet, &childRet, &rootX, &rootY, &winX, &winY, &mask))
         {
             return false;
         }
-        if (winY >= 0 && winY < 40)
-        {
-            return true;
-        }
-        auto menu = std::static_pointer_cast<omni::ui::Window>(omni::ui::Workspace::getWindow("h4ck"));
-        if (menu && menu->getFocused())
-        {
-            return true;
-        }
-        return false;
+        return true;
     }
 
     bool contentRect(int& x, int& y, int& w, int& h)
@@ -678,10 +832,17 @@ private:
         {
             return false;
         }
-        float sx = m_window->getPositionX();
-        float sy = m_window->getPositionY();
-        float sw = m_window->getWidth();
-        float sh = m_window->getHeight();
+        const float scale = dpiScale();
+        const int chrome = chromeHeight();
+        const float winX = m_window->getPositionX();
+        const float winY = m_window->getPositionY();
+        const float winW = m_window->getWidth() * scale;
+        const float winH = m_window->getHeight() * scale;
+        float sx = winX;
+        float sy = winY + static_cast<float>(chrome);
+        float sw = winW;
+        float sh = winH - static_cast<float>(chrome);
+        bool fromContent = false;
         if (m_content)
         {
             const float cx = m_content->getScreenPositionX();
@@ -692,17 +853,24 @@ private:
             {
                 sx = cx;
                 sy = cy;
-                sw = cw;
-                sh = ch;
+                sw = cw * scale;
+                sh = ch * scale;
+                fromContent = true;
             }
         }
-        const float scale = omni::ui::Workspace::getDpiScale();
-        const float safe = scale > 0.1f ? scale : 1.f;
+        // Keep the raised X11 overlay out of the title bar and dock tab strip.
+        // If the content frame already starts below the window top, trust that inset.
+        const float minY = winY + static_cast<float>(chrome);
+        if ((!fromContent || sy < winY + 8.f) && sy < minY)
+        {
+            const float delta = minY - sy;
+            sy = minY;
+            sh -= delta;
+        }
         x = static_cast<int>(sx);
         y = static_cast<int>(sy);
-        // Screen positions are pixels. Computed sizes are UI units.
-        w = static_cast<int>(sw * safe);
-        h = static_cast<int>(sh * safe);
+        w = static_cast<int>(sw);
+        h = static_cast<int>(sh);
         if (w < 32)
         {
             w = 32;
@@ -712,6 +880,46 @@ private:
             h = 32;
         }
         return true;
+    }
+
+    bool chromePointer()
+    {
+        int winX = 0;
+        int winY = 0;
+        unsigned mask = 0;
+        if (!queryPointer(winX, winY, mask) || !m_window)
+        {
+            return m_chromeDrag;
+        }
+        const bool button = (mask & Button1Mask) != 0;
+        if (m_chromeDrag)
+        {
+            if (!button)
+            {
+                m_chromeDrag = false;
+            }
+            return m_chromeDrag;
+        }
+        int x = 0;
+        int y = 0;
+        int w = 0;
+        int h = 0;
+        if (!contentRect(x, y, w, h))
+        {
+            return false;
+        }
+        const float scale = dpiScale();
+        const int winLeft = static_cast<int>(m_window->getPositionX());
+        const int winTop = static_cast<int>(m_window->getPositionY());
+        const int winRight = winLeft + static_cast<int>(m_window->getWidth() * scale);
+        const int chromeTop = std::min(winTop, y - chromeHeight());
+        const bool inWindowX = winX >= winLeft && winX < winRight;
+        const bool onChrome = inWindowX && winY >= chromeTop && winY < y;
+        if (onChrome && button)
+        {
+            m_chromeDrag = true;
+        }
+        return onChrome;
     }
 
     void applyGeometry()
@@ -726,6 +934,7 @@ private:
         }
         if (x == m_x && y == m_y && w == m_w && h == m_h && m_mapped)
         {
+            fillNested();
             return;
         }
         XMoveResizeWindow(m_dpy, m_child, x, y, static_cast<unsigned>(w), static_cast<unsigned>(h));
@@ -735,11 +944,159 @@ private:
         m_y = y;
         m_w = w;
         m_h = h;
+        fillNested();
+    }
+
+    void abandonNested()
+    {
+        // XCloseDisplay() syncs the nested server. If Xephyr is already gone,
+        // that raises a fatal X IO error and Kit exits.
+        g_nestedErrorDisplay = nullptr;
+        m_nested = nullptr;
+        m_nestedDisplay = -1;
+    }
+
+    void closeNested()
+    {
+        Display* dpy = m_nested;
+        const bool xephyrAlive = m_xephyr > 1 && processAlive(m_xephyr);
+        abandonNested();
+        if (dpy != nullptr && xephyrAlive)
+        {
+            XCloseDisplay(dpy);
+        }
+    }
+
+    bool openNested()
+    {
+        installNestedXErrorHandler();
+        if (m_display < 20 || m_xephyr <= 1 || !processAlive(m_xephyr))
+        {
+            closeNested();
+            return false;
+        }
+        if (m_nested != nullptr && m_nestedDisplay == m_display)
+        {
+            return true;
+        }
+        closeNested();
+        char name[16];
+        std::snprintf(name, sizeof name, ":%d", m_display);
+        m_nested = XOpenDisplay(name);
+        if (m_nested != nullptr)
+        {
+            guardNestedDisplay(m_nested);
+        }
+        m_nestedDisplay = m_nested != nullptr ? m_display : -1;
+        g_nestedErrorDisplay = m_nested;
+        return m_nested != nullptr;
+    }
+
+    void stretchXephyr()
+    {
+        if (m_dpy == nullptr || m_child == 0 || m_w < 32 || m_h < 32)
+        {
+            return;
+        }
+        const Window xephyr = xephyrWindow();
+        if (xephyr == 0 || xephyr == m_child)
+        {
+            return;
+        }
+        XWindowAttributes attr{};
+        if (XGetWindowAttributes(m_dpy, xephyr, &attr) != 0 && attr.x == 0 && attr.y == 0 && attr.width == m_w &&
+            attr.height == m_h)
+        {
+            return;
+        }
+        // Parenting Xephyr does not resize it when the overlay changes. The nested
+        // screen follows the Xephyr window, so stretch that window to the overlay.
+        XMoveResizeWindow(m_dpy, xephyr, 0, 0, static_cast<unsigned>(m_w), static_cast<unsigned>(m_h));
+        XFlush(m_dpy);
+    }
+
+    void stretchBrowser()
+    {
+        if (!openNested() || m_w < 32 || m_h < 32)
+        {
+            return;
+        }
+        const Window root = DefaultRootWindow(m_nested);
+        XWindowAttributes rootAttr{};
+        if (XGetWindowAttributes(m_nested, root, &rootAttr) == 0)
+        {
+            return;
+        }
+        // Wait until Xephyr has grown the nested screen to the overlay.
+        if (rootAttr.width != m_w || rootAttr.height != m_h)
+        {
+            return;
+        }
+        Window rootRet = 0;
+        Window parentRet = 0;
+        Window* children = nullptr;
+        unsigned count = 0;
+        if (XQueryTree(m_nested, root, &rootRet, &parentRet, &children, &count) == 0 || children == nullptr)
+        {
+            return;
+        }
+        Window best = 0;
+        int bestArea = 0;
+        for (unsigned i = 0; i < count; ++i)
+        {
+            XWindowAttributes attr{};
+            if (XGetWindowAttributes(m_nested, children[i], &attr) == 0 || attr.map_state != IsViewable)
+            {
+                continue;
+            }
+            if (attr.width < 64 || attr.height < 64)
+            {
+                continue;
+            }
+            const int area = attr.width * attr.height;
+            if (area > bestArea)
+            {
+                bestArea = area;
+                best = children[i];
+            }
+        }
+        XFree(children);
+        if (best == 0)
+        {
+            return;
+        }
+        XWindowAttributes attr{};
+        if (XGetWindowAttributes(m_nested, best, &attr) != 0 && attr.x == 0 && attr.y == 0 && attr.width == m_w &&
+            attr.height == m_h)
+        {
+            return;
+        }
+        XMoveResizeWindow(m_nested, best, 0, 0, static_cast<unsigned>(m_w), static_cast<unsigned>(m_h));
+        XRaiseWindow(m_nested, best);
+        XFlush(m_nested);
+    }
+
+    void fillNested()
+    {
+        if (!m_mapped || m_xephyr <= 1 || !processAlive(m_xephyr))
+        {
+            if (m_nested != nullptr)
+            {
+                abandonNested();
+            }
+            return;
+        }
+        stretchXephyr();
+        stretchBrowser();
     }
 
     void mapChild()
     {
-        if (!ensureChild())
+        int x = 0;
+        int y = 0;
+        int w = 0;
+        int h = 0;
+        if (!contentRect(x, y, w, h) || !ensureChild())
         {
             return;
         }
@@ -866,8 +1223,15 @@ private:
         char** env = copyEnviron(display, envStore, envPtrs);
         const std::string profile = profileDirectory();
         std::vector<std::string> args;
-        args.push_back(m_browserBin);
         const bool running = m_browser > 1 && processAlive(m_browser);
+        // A running Firefox only receives the URL, so that launch needs no VirtualGL.
+        // vglrun execs the browser, so m_browser stays the browser's own process.
+        if (!running && !m_vglrun.empty())
+        {
+            // The EGL back end needs no access to the host X display.
+            args = { m_vglrun, "-d", "egl" };
+        }
+        args.push_back(m_browserBin);
         if (!running)
         {
             args.emplace_back("--new-instance");
@@ -898,7 +1262,7 @@ private:
         {
             return true;
         }
-        m_browser = spawnArgv(m_browserBin.c_str(), argv.data(), env, m_pgid, false);
+        m_browser = spawnArgv(argv[0], argv.data(), env, m_pgid, false);
         if (m_browser <= 1)
         {
             CARB_LOG_WARN("h4ck.browser: could not start %s", m_browserBin.c_str());
@@ -911,6 +1275,7 @@ private:
 
     void stopProcesses()
     {
+        closeNested();
         if (m_browser > 1)
         {
             ::kill(m_browser, SIGTERM);
@@ -951,6 +1316,7 @@ private:
         m_xephyr = -1;
         m_pgid = -1;
         m_display = -1;
+        abandonNested();
         clearSessionFile();
     }
 
@@ -978,6 +1344,62 @@ private:
             << ",\"browser\":" << (browser ? m_browser : -1) << ",\"width\":" << m_w << ",\"height\":" << m_h
             << ",\"visible\":" << (m_window && m_window->isVisible() ? "true" : "false") << "}\n";
         return out.str();
+    }
+
+    // Screenshot and input act on the private nested display only.
+    std::string nestedRequest(const std::string& op, const std::string& args)
+    {
+        if (!openNested())
+        {
+            return "{\"ok\":false,\"error\":\"browser is not running\"}\n";
+        }
+        std::string error;
+        std::ostringstream reply;
+        reply << "{\"ok\":true";
+        if (op == "screenshot")
+        {
+            const std::string path = dataDirectory() + "/browser-screenshot.png";
+            int width = 0;
+            int height = 0;
+            error = h4ck_browser::screenshot(m_nested, path, width, height);
+            std::string escaped;
+            for (const char c : path)
+            {
+                if (c == '"' || c == '\\')
+                {
+                    escaped.push_back('\\');
+                }
+                escaped.push_back(c);
+            }
+            reply << ",\"path\":\"" << escaped << "\",\"width\":" << width << ",\"height\":" << height;
+        }
+        else if (op == "mouse")
+        {
+            int button = 0;
+            int x = 0;
+            int y = 0;
+            error = std::sscanf(args.c_str(), "%d %d %d", &button, &x, &y) == 3 ?
+                        h4ck_browser::mouse(m_nested, button, x, y) :
+                        std::string("bad mouse request");
+        }
+        else if (op == "type")
+        {
+            error = h4ck_browser::typeText(m_nested, args);
+        }
+        else
+        {
+            // "<mods> <keyName>"
+            const size_t space = args.find(' ');
+            error = space == std::string::npos ?
+                        std::string("bad key request") :
+                        h4ck_browser::press(m_nested, args.substr(space + 1), std::atoi(args.c_str()));
+        }
+        if (!error.empty())
+        {
+            return "{\"ok\":false,\"error\":\"" + error + "\"}\n";
+        }
+        reply << "}\n";
+        return reply.str();
     }
 
     void serveRequests()
@@ -1009,6 +1431,10 @@ private:
         {
             result = statusJson();
         }
+        else if (op == "screenshot" || op == "mouse" || op == "type" || op == "press")
+        {
+            result = nestedRequest(op, url);
+        }
         m_harness->finishBrowserRequest(result.c_str());
     }
 
@@ -1019,12 +1445,25 @@ private:
         {
             return;
         }
-        const bool show = tabInFront() && !menuOpen();
+        chromePointer();                  // updates m_chromeDrag on press
+        const bool chrome = m_chromeDrag; // hide only while dragging the title bar
+        const bool show = tabInFront() && !menuOpen() && !chrome;
         if (!show)
         {
             if (m_mapped)
             {
                 unmapChild();
+            }
+            else if (chrome && m_haveFocus)
+            {
+                restoreKitFocus();
+            }
+            if (m_xephyr <= 1 || !processAlive(m_xephyr))
+            {
+                if (tabInFront() && !menuOpen())
+                {
+                    startBrowser(m_url);
+                }
             }
             return;
         }
@@ -1053,6 +1492,7 @@ private:
             m_pending = false;
         }
         mapChild();
+        fillNested();
         const bool focused = m_window->getFocused();
         if (focused && !m_haveFocus)
         {
@@ -1077,15 +1517,18 @@ private:
     std::shared_ptr<omni::ui::Frame> m_content;
     carb::eventdispatcher::ObserverGuard m_update;
     Display* m_dpy = nullptr;
+    Display* m_nested = nullptr;
     Display* m_kitDisplay = nullptr;
     Window m_kitWindow = 0;
     Window m_child = 0;
     std::string m_browserBin = "/usr/bin/firefox";
+    std::string m_vglrun;
     std::string m_url;
     pid_t m_xephyr = -1;
     pid_t m_browser = -1;
     pid_t m_pgid = -1;
     int m_display = -1;
+    int m_nestedDisplay = -1;
     int m_x = 0;
     int m_y = 0;
     int m_w = 0;
@@ -1097,6 +1540,7 @@ private:
     bool m_mapped = false;
     bool m_haveFocus = false;
     bool m_pending = false;
+    bool m_chromeDrag = false;
     std::chrono::steady_clock::time_point m_pendingAt = std::chrono::steady_clock::now();
 };
 
