@@ -29,12 +29,12 @@ inline bool voiceAddress(sockaddr_un& address)
 }
 
 // What the engine replies to an empty text. Raise the number with every new message: an older engine would speak it.
-constexpr const char* kEngine = "yes2";
+constexpr const char* kEngine = "yes3";
 
 // Sent in place of a text. All but the first have the same length.
 constexpr const char* kStopVoice = "\x01stop";
-constexpr const char* kKeepAnswer = "\x01keep\n"; // Then the shell, a line break and the whole answer. Replies "read" when it reads it.
-constexpr const char* kNextAnswer = "\x01next\n"; // Then the shell, a line break and 1 or 0: whether its next answer is read completely.
+constexpr const char* kKeepAnswer = "\x01keep\n"; // Then the shell, a line break and the whole answer. Replies "done" when the summary must not be spoken.
+constexpr const char* kNextAnswer = "\x01next\n"; // Then the shell, a line break and what happens with its next answer: 0 summary, 1 read completely, 2 silent.
 constexpr const char* kReadAnswer = "\x01read\n"; // Then the shell, or nothing for the newest answer. Replies "yes" when there is one.
 
 // Sends one text, or only asks when it is empty. False when the Voice window is closed. With reply it waits for one.

@@ -19,9 +19,9 @@
 #include <deque>
 #include <iostream>
 #include <list>
+#include <map>
 #include <mutex>
 #include <pulse/pulseaudio.h>
-#include <set>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <thread>
@@ -215,7 +215,7 @@ std::condition_variable g_wake;
 std::deque<std::string> g_next; // One sentence, or the pieces of a whole answer. Newer text replaces all of it.
 unsigned g_turn = 0; // Counts what replaced g_next.
 std::list<std::pair<std::string, std::string>> g_answers; // Shell and its last answer, newest first.
-std::set<std::string> g_aloud; // Shells whose next answer is read completely.
+std::map<std::string, char> g_wishes; // Shells whose next answer is read completely (1) or stays silent (2).
 bool g_quit = false;
 std::atomic<bool> g_stop{ false };
 Speaker g_speaker;
@@ -248,7 +248,7 @@ void stopSpeaking()
 
 bool readAnswer(const std::string& shell);
 
-// True when the answer is read completely.
+// True when the summary must not be spoken: the answer is read completely, or was asked for as text only.
 bool keepAnswer(const std::string& message)
 {
     const size_t end = message.find('\n');
@@ -257,7 +257,7 @@ bool keepAnswer(const std::string& message)
         return false;
     }
     const std::string shell = message.substr(0, end);
-    bool aloud = false;
+    char wish = 0;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         g_answers.remove_if([&](const auto& entry) { return entry.first == shell; });
@@ -266,9 +266,14 @@ bool keepAnswer(const std::string& message)
         {
             g_answers.pop_back();
         }
-        aloud = g_aloud.erase(shell) != 0;
+        const auto found = g_wishes.find(shell);
+        if (found != g_wishes.end())
+        {
+            wish = found->second;
+            g_wishes.erase(found);
+        }
     }
-    return aloud && readAnswer(shell);
+    return wish == '2' || (wish == '1' && readAnswer(shell));
 }
 
 bool readAnswer(const std::string& shell)
@@ -341,7 +346,7 @@ void serve(int listener)
         }
         else if (text.compare(0, command, h4ck::kKeepAnswer) == 0 && keepAnswer(text.substr(command)))
         {
-            send(fd, "read", 4, MSG_NOSIGNAL);
+            send(fd, "done", 4, MSG_NOSIGNAL);
         }
         close(fd);
         if (text == h4ck::kStopVoice)
@@ -355,7 +360,11 @@ void serve(int listener)
             {
                 std::lock_guard<std::mutex> lock(g_mutex);
                 const std::string shell = text.substr(command, end - command);
-                text.substr(end + 1) == "1" ? (void)g_aloud.insert(shell) : (void)g_aloud.erase(shell);
+                g_wishes.erase(shell);
+                if (text.substr(end + 1) != "0")
+                {
+                    g_wishes[shell] = text[end + 1];
+                }
             }
         }
         else if (text.compare(0, command, h4ck::kKeepAnswer) == 0 || text.compare(0, command, h4ck::kReadAnswer) == 0)

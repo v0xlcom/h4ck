@@ -1,7 +1,8 @@
-// Called by the hooks of the AI CLIs. It does nothing outside h4ck shells or while the Voice window is closed.
+// Called by the hooks of the AI CLIs. It does nothing outside h4ck shells. While the Voice window is
+// closed it only passes on that a prompt is chat only.
 //   h4ck-voice-hook prompt   before an answer: tells the model to end with one spoken sentence. "Read the whole answer"
 //                            does not go to the model: the voice reads the last answer of this shell. "Read aloud"
-//                            at the beginning of a prompt has the answer to the rest read completely
+//                            or "Say" at the beginning has the answer read completely, "Write" keeps it silent
 //   h4ck-voice-hook stop     after an answer: that sentence is spoken, the answer is kept in memory for reading it
 
 #include "json.h"
@@ -21,9 +22,19 @@ constexpr const char* kRule =
     "a decision from the user, make it that question.";
 
 constexpr const char* kAloud =
-    "The h4ck Voice window is open. The user's words \"read aloud\" at the beginning are not part of the task: a text-to-speech voice reads your "
+    "The h4ck Voice window is open. The user's words \"read aloud\" or \"say\" at the beginning ask for the voice: a text-to-speech voice reads your "
     "complete final answer to the user, you need no tool for it. Answer the rest of the prompt in plain spoken sentences that are good to "
     "listen to, without tables, symbols or a closing line that starts with \xE2\x99\xAA.";
+
+constexpr const char* kSilent =
+    "The h4ck Voice window is open, but the user wants this answer as text only. Nothing of it is spoken: do not add a closing line that starts with "
+    "\xE2\x99\xAA, and use no voice tool.";
+
+// Also while the Voice window is closed: the same word must not suddenly allow changes.
+constexpr const char* kChatOnly =
+    "The user began this prompt with a word that means chat only (read, say, write or their German forms). For this prompt, answer in the chat: do not "
+    "create, change, move or delete files or code, and run no command or tool that changes anything, even when the prompt sounds like it. "
+    "Looking things up is fine. Give text or code that was asked for in the chat. If the task needs a change, say so in a few words instead of making it.";
 
 } // namespace
 
@@ -38,10 +49,11 @@ int main(int argc, char** argv)
     }
     const char* shell = std::getenv("H4CK_SESSION");
     std::string reply;
-    if (shell == nullptr || !h4ck::tellVoice("", &reply))
+    if (shell == nullptr)
     {
         return 0;
     }
+    const bool open = h4ck::tellVoice("", &reply);
     // An engine started before an update would speak the messages it does not know.
     const bool reads = reply == h4ck::kEngine;
     h4ck::Json json;
@@ -50,6 +62,13 @@ int main(int argc, char** argv)
     if (mode == "prompt")
     {
         const h4ck::Json* prompt = json.find("prompt");
+        const h4ck::Beginning beginning =
+            readable && prompt != nullptr && prompt->type == 's' ? h4ck::beginningOf(prompt->text) : h4ck::Beginning();
+        if (!open)
+        {
+            std::printf("%s", beginning.chatOnly ? kChatOnly : "");
+            return 0;
+        }
         if (reads && readable && prompt != nullptr && prompt->type == 's' && h4ck::asksToRead(prompt->text))
         {
             h4ck::tellVoice(h4ck::kReadAnswer + std::string(shell), &reply);
@@ -58,17 +77,16 @@ int main(int argc, char** argv)
                                          "No answer to read yet. The Voice window must be open while an answer arrives.");
             return 0;
         }
-        bool aloud = false;
+        const h4ck::Wish wish = beginning.wish;
         if (reads && readable && prompt != nullptr && prompt->type == 's')
         {
-            aloud = h4ck::wantsAloud(prompt->text);
             // Also sent for other prompts: an interrupted answer leaves the wish behind.
-            h4ck::tellVoice(h4ck::kNextAnswer + std::string(shell) + (aloud ? "\n1" : "\n0"));
+            h4ck::tellVoice(h4ck::kNextAnswer + std::string(shell) + (wish == h4ck::Wish::Aloud ? "\n1" : wish == h4ck::Wish::Silent ? "\n2" : "\n0"));
         }
-        std::printf("%s\n", aloud ? kAloud : kRule);
+        std::printf("%s\n%s\n", wish == h4ck::Wish::Aloud ? kAloud : wish == h4ck::Wish::Silent ? kSilent : kRule, beginning.chatOnly ? kChatOnly : "");
         return 0;
     }
-    if (mode != "stop" || !readable)
+    if (mode != "stop" || !readable || !open)
     {
         return 0;
     }
@@ -78,7 +96,7 @@ int main(int argc, char** argv)
     if (reads && answer != nullptr && answer->type == 's' && !h4ck::wholeAnswer(answer->text).empty())
     {
         h4ck::tellVoice(h4ck::kKeepAnswer + std::string(shell) + "\n" + answer->text.substr(0, 200000), &reply);
-        if (reply == "read")
+        if (reply == "done")
         {
             return 0;
         }

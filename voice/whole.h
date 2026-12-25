@@ -1,6 +1,6 @@
 #pragma once
 
-// "Read the whole answer" and "Read aloud ...": recognizes them, and turns an answer into sentences that can be spoken.
+// "Read the whole answer", "Read aloud ...", "Say ..." and "Write ...": recognizes them, and turns an answer into sentences that can be spoken.
 
 #include "spoken.h"
 
@@ -36,43 +36,63 @@ inline std::vector<std::string> wordsOf(const std::string& text)
     return words;
 }
 
-// "Read aloud" at the beginning of a prompt: the answer to the rest is to be read completely. Returns how many words
-// belong to it, or 0. Dictation often writes "allowed" for "aloud".
-inline size_t readAloudWords(const std::vector<std::string>& words)
+// What the first words of a prompt ask for.
+enum class Wish
+{
+    Summary, // Nothing: one sentence is spoken.
+    Aloud, // "Read aloud ...", "Say ...": the answer is read completely.
+    Silent // "Write ...": nothing is spoken.
+};
+
+struct Beginning
+{
+    Wish wish = Wish::Summary;
+    size_t words = 0; // How many belong to it.
+    bool chatOnly = false; // The AI answers in the chat and changes nothing. Also for a plain "Read ...".
+};
+
+// Dictation can write "allowed" for "aloud" and "Reid" for "read".
+inline Beginning beginningOf(const std::vector<std::string>& words)
 {
     static const std::set<std::string> before = { "please", "ok", "okay", "now", "and", "so", "bitte", "jetzt" };
-    static const std::vector<std::vector<std::string>> phrases = {
-        { "read", "aloud" }, { "read", "allowed" }, { "read", "loud" }, { "read", "a", "loud" }, { "read", "out", "loud" }, { "read", "out", "aloud" },
-        { "read", "it", "aloud" }, { "read", "it", "out", "loud" }, { "read", "loudly" }, { "lies", "laut", "vor" }, { "lies", "laut" }, { "lies", "vor" },
-        { "lies", "es", "laut", "vor" }, { "lies", "es", "vor" }, { "laut", "vorlesen" }, { "vorlesen" }
+    static const std::vector<std::pair<std::vector<std::string>, Wish>> phrases = {
+        { { "read", "aloud" }, Wish::Aloud }, { { "read", "allowed" }, Wish::Aloud }, { { "read", "loud" }, Wish::Aloud },
+        { { "read", "a", "loud" }, Wish::Aloud }, { { "read", "out", "loud" }, Wish::Aloud }, { { "read", "out", "aloud" }, Wish::Aloud },
+        { { "read", "it", "aloud" }, Wish::Aloud }, { { "read", "it", "out", "loud" }, Wish::Aloud }, { { "read", "loudly" }, Wish::Aloud },
+        { { "say" }, Wish::Aloud }, { { "lies", "laut", "vor" }, Wish::Aloud }, { { "lies", "laut" }, Wish::Aloud }, { { "lies", "vor" }, Wish::Aloud },
+        { { "lese", "laut", "vor" }, Wish::Aloud }, { { "lese", "laut" }, Wish::Aloud }, { { "lese", "vor" }, Wish::Aloud },
+        { { "lies", "es", "laut", "vor" }, Wish::Aloud }, { { "lies", "es", "vor" }, Wish::Aloud }, { { "laut", "vorlesen" }, Wish::Aloud },
+        { { "vorlesen" }, Wish::Aloud }, { { "sag" }, Wish::Aloud }, { { "sage" }, Wish::Aloud },
+        { { "write" }, Wish::Silent }, { { "schreib" }, Wish::Silent }, { { "schreibe" }, Wish::Silent }
     };
+    static const std::set<std::string> read = { "reid", "reed", "red" };
+    static const std::set<std::string> chat = { "read", "say", "write", "lies", "lese", "sag", "sage", "schreib", "schreibe", "vorlesen" };
     size_t at = 0;
     while (at < words.size() && before.count(words[at]) != 0)
     {
         ++at;
     }
-    for (const auto& phrase : phrases)
+    const auto same = [](const std::string& wanted, const std::string& word) { return wanted == word || (wanted == "read" && read.count(word) != 0); };
+    for (const auto& [phrase, wish] : phrases)
     {
-        if (words.size() >= at + phrase.size() && std::equal(phrase.begin(), phrase.end(), words.begin() + static_cast<std::ptrdiff_t>(at)))
+        if (words.size() >= at + phrase.size() && std::equal(phrase.begin(), phrase.end(), words.begin() + static_cast<std::ptrdiff_t>(at), same))
         {
-            return at + phrase.size();
+            return { wish, at + phrase.size(), true };
         }
     }
-    return 0;
+    return { Wish::Summary, 0, at < words.size() && chat.count(words[at]) != 0 };
 }
 
-inline bool wantsAloud(const std::string& prompt)
+inline Beginning beginningOf(const std::string& prompt)
 {
-    const auto words = wordsOf(prompt.substr(0, 200));
-    const size_t count = readAloudWords(words);
-    return count > 0 && words.size() > count;
+    return beginningOf(wordsOf(prompt.substr(0, 200)));
 }
 
 // True only when the prompt is nothing but this request, because the AI then does not get it: every word must be
 // known, and it must name reading, the answer, and which part or that it is meant aloud.
 inline bool asksToRead(const std::string& prompt)
 {
-    static const std::set<std::string> read = { "read", "reads", "reading", "lies", "lese", "lesen", "vorlesen", "vorliest" };
+    static const std::set<std::string> read = { "read", "reads", "reading", "say", "sag", "sage", "lies", "lese", "lesen", "vorlesen", "vorliest" };
     static const std::set<std::string> answer = { "answer", "response", "reply", "text", "explanation", "antwort", "erkl\xC3\xA4rung" };
     static const std::set<std::string> which = { "whole", "complete", "completely", "full", "entire", "last", "latest", "previous", "aloud", "loud", "loudly",
                                                  "ganze", "ganzen", "ganz", "komplette", "komplett", "vollst\xC3\xA4ndige", "vollst\xC3\xA4ndig", "gesamte", "letzte",
@@ -85,7 +105,8 @@ inline bool asksToRead(const std::string& prompt)
         return false;
     }
     const auto words = wordsOf(prompt);
-    if (!words.empty() && readAloudWords(words) == words.size())
+    const Beginning beginning = beginningOf(words);
+    if (beginning.wish == Wish::Aloud && beginning.words == words.size())
     {
         return true; // Only "read aloud", with nothing to answer: the last answer is meant.
     }

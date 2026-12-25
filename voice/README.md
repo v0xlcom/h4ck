@@ -4,7 +4,13 @@ While the **Voice** window of h4ck is open (Window > Voice), one sentence of eac
 
 Type or dictate **"Read the whole answer"** (or complete, full, last; German: "lies die ganze Antwort vor") to hear all of the last answer in that shell. Code blocks are skipped. **Stop**, a new answer or push-to-talk ends it. The answer must have arrived while the window was open.
 
-Begin a prompt with **"Read aloud"** (German: "Lies laut vor") to have the answer to it read completely, without the `♪` line. Example: "Read aloud What is CUDA?"
+The first words of a prompt choose what is spoken of its answer:
+
+- **"Read aloud ..."** or **"Say ..."** (German: "Lies laut vor", "Sag"): the whole answer, without the `♪` line. Example: "Say what CUDA is."
+- **"Write ..."** (German: "Schreib"): nothing, the answer is text only and has no `♪` line.
+- Anything else: one sentence.
+
+A prompt that begins with one of these words, or with a plain "Read ..." ("Lies", "Lese"), is also **chat only**: the AI changes no files or code. To have a file made, begin differently, such as "Create ...". This also holds while the window is closed. It is an instruction, not a lock, and Grok does not receive it.
 
 ## Set up
 
@@ -21,7 +27,7 @@ OpenCode V2 gets a plugin, `opencode-voice.js`. Its background service serves al
 - `h4ck-voice-hook stop` runs after it and passes that line on to be spoken, and the whole answer to be kept in memory. An answer without the line stays silent.
 - "Read the whole answer" is held back by the `prompt` hook, so the AI is not asked. Only OpenCode still sends it to its model.
 - Grok ignores what a hook says before the answer, so it is asked for the line afterwards. This costs one more short reply.
-- Both do nothing outside h4ck shells (`H4CK_SESSION`) or while the window is closed.
+- Both do nothing outside h4ck shells (`H4CK_SESSION`). While the window is closed, only the chat-only rule is passed on.
 - `h4ck-voice` holds the model and plays the sound. The window starts it; it ends when its stdin closes, so also when h4ck crashes. A new sentence replaces the one being spoken.
 - While any program records from a microphone, such as t4lk during push-to-talk, the voice stops and stays silent.
 
