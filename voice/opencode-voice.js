@@ -32,6 +32,7 @@ export default {
 
     // Sessions whose request was answered by reading the last answer aloud.
     const reading = new Set()
+    const rules = new Map() // What the hook said about the prompt of a session.
 
     // OpenCode cannot hold a prompt back, so the model only confirms it.
     await ctx.session.hook("prompt", async (event) => {
@@ -39,6 +40,7 @@ export default {
         reading.delete(event.sessionID)
         const reply = await hook("prompt", { prompt: event.prompt.text }, event.sessionID)
         if (reply.startsWith("{")) reading.add(event.sessionID)
+        else rules.set(event.sessionID, reply)
       } catch {}
     })
 
@@ -55,7 +57,7 @@ export default {
           event.tools = {}
           return
         }
-        const rule = await hook("prompt", {}, event.sessionID)
+        const rule = rules.get(event.sessionID) ?? (await hook("prompt", {}, event.sessionID))
         if (rule && !(await isSubagent(event.sessionID))) event.system.push({ type: "text", text: rule })
       } catch {}
     })

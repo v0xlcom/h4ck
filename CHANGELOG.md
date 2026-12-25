@@ -17,7 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Added
 
-- Voice window (`h4ck.voice`): while it is open, one sentence of each AI answer is read aloud with Kokoro on CUDA. "Read the whole answer" reads all of the last one. Setup in `voice/README.md`.
+- Voice window (`h4ck.voice`): while it is open, one sentence of each AI answer is read aloud with Kokoro on CUDA. "Read the whole answer" reads all of the last one, and a prompt that begins with "Read aloud" has its answer read completely. Setup in `voice/README.md`.
 - Mark text in a shell with a left drag, a double-click (word) or a triple-click (line), and extend it with Shift+click. Right-click opens a menu with Cut, Copy, Paste and Delete. Cut and Delete work on the line being typed.
 - Ctrl+C copies marked text and still interrupts when nothing is marked. Ctrl+X cuts and Ctrl+V pastes; when there is nothing to cut or no text to paste, the program gets the key.
 - A `sudo` wrapper for h4ck shells: a command run without a terminal, as AI CLIs run them, cannot prompt and is told to have the user type the password in a new shell tab.

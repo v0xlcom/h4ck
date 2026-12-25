@@ -1,9 +1,10 @@
 #pragma once
 
-// "Read the whole answer": recognizes the request, and turns an answer into sentences that can be spoken.
+// "Read the whole answer" and "Read aloud ...": recognizes them, and turns an answer into sentences that can be spoken.
 
 #include "spoken.h"
 
+#include <algorithm>
 #include <cctype>
 #include <set>
 #include <string>
@@ -35,6 +36,38 @@ inline std::vector<std::string> wordsOf(const std::string& text)
     return words;
 }
 
+// "Read aloud" at the beginning of a prompt: the answer to the rest is to be read completely. Returns how many words
+// belong to it, or 0. Dictation often writes "allowed" for "aloud".
+inline size_t readAloudWords(const std::vector<std::string>& words)
+{
+    static const std::set<std::string> before = { "please", "ok", "okay", "now", "and", "so", "bitte", "jetzt" };
+    static const std::vector<std::vector<std::string>> phrases = {
+        { "read", "aloud" }, { "read", "allowed" }, { "read", "loud" }, { "read", "a", "loud" }, { "read", "out", "loud" }, { "read", "out", "aloud" },
+        { "read", "it", "aloud" }, { "read", "it", "out", "loud" }, { "read", "loudly" }, { "lies", "laut", "vor" }, { "lies", "laut" }, { "lies", "vor" },
+        { "lies", "es", "laut", "vor" }, { "lies", "es", "vor" }, { "laut", "vorlesen" }, { "vorlesen" }
+    };
+    size_t at = 0;
+    while (at < words.size() && before.count(words[at]) != 0)
+    {
+        ++at;
+    }
+    for (const auto& phrase : phrases)
+    {
+        if (words.size() >= at + phrase.size() && std::equal(phrase.begin(), phrase.end(), words.begin() + static_cast<std::ptrdiff_t>(at)))
+        {
+            return at + phrase.size();
+        }
+    }
+    return 0;
+}
+
+inline bool wantsAloud(const std::string& prompt)
+{
+    const auto words = wordsOf(prompt.substr(0, 200));
+    const size_t count = readAloudWords(words);
+    return count > 0 && words.size() > count;
+}
+
 // True only when the prompt is nothing but this request, because the AI then does not get it: every word must be
 // known, and it must name reading, the answer, and which part or that it is meant aloud.
 inline bool asksToRead(const std::string& prompt)
@@ -51,8 +84,13 @@ inline bool asksToRead(const std::string& prompt)
     {
         return false;
     }
+    const auto words = wordsOf(prompt);
+    if (!words.empty() && readAloudWords(words) == words.size())
+    {
+        return true; // Only "read aloud", with nothing to answer: the last answer is meant.
+    }
     int found = 0;
-    for (const std::string& word : wordsOf(prompt))
+    for (const std::string& word : words)
     {
         const int kind = (read.count(word) != 0 ? 1 : 0) | (answer.count(word) != 0 ? 2 : 0) | (which.count(word) != 0 ? 4 : 0);
         if (kind == 0 && other.count(word) == 0)

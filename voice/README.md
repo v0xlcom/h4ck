@@ -4,6 +4,8 @@ While the **Voice** window of h4ck is open (Window > Voice), one sentence of eac
 
 Type or dictate **"Read the whole answer"** (or complete, full, last; German: "lies die ganze Antwort vor") to hear all of the last answer in that shell. Code blocks are skipped. **Stop**, a new answer or push-to-talk ends it. The answer must have arrived while the window was open.
 
+Begin a prompt with **"Read aloud"** (German: "Lies laut vor") to have the answer to it read completely, without the `♪` line. Example: "Read aloud What is CUDA?"
+
 ## Set up
 
     voice/build.sh       # fetches the engine and model (about 160 MB) and builds them, once

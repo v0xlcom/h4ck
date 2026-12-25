@@ -21,6 +21,7 @@
 #include <list>
 #include <mutex>
 #include <pulse/pulseaudio.h>
+#include <set>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <thread>
@@ -214,6 +215,7 @@ std::condition_variable g_wake;
 std::deque<std::string> g_next; // One sentence, or the pieces of a whole answer. Newer text replaces all of it.
 unsigned g_turn = 0; // Counts what replaced g_next.
 std::list<std::pair<std::string, std::string>> g_answers; // Shell and its last answer, newest first.
+std::set<std::string> g_aloud; // Shells whose next answer is read completely.
 bool g_quit = false;
 std::atomic<bool> g_stop{ false };
 Speaker g_speaker;
@@ -244,21 +246,29 @@ void stopSpeaking()
     replace({});
 }
 
-void keepAnswer(const std::string& message)
+bool readAnswer(const std::string& shell);
+
+// True when the answer is read completely.
+bool keepAnswer(const std::string& message)
 {
     const size_t end = message.find('\n');
     if (end == std::string::npos)
     {
-        return;
+        return false;
     }
     const std::string shell = message.substr(0, end);
-    std::lock_guard<std::mutex> lock(g_mutex);
-    g_answers.remove_if([&](const auto& entry) { return entry.first == shell; });
-    g_answers.emplace_front(shell, message.substr(end + 1));
-    if (g_answers.size() > 32)
+    bool aloud = false;
     {
-        g_answers.pop_back();
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_answers.remove_if([&](const auto& entry) { return entry.first == shell; });
+        g_answers.emplace_front(shell, message.substr(end + 1));
+        if (g_answers.size() > 32)
+        {
+            g_answers.pop_back();
+        }
+        aloud = g_aloud.erase(shell) != 0;
     }
+    return aloud && readAnswer(shell);
 }
 
 bool readAnswer(const std::string& shell)
@@ -321,24 +331,34 @@ void serve(int listener)
         }
         if (text.empty())
         {
-            send(fd, "yes", 3, MSG_NOSIGNAL); // Tells a newer hook that this engine can read whole answers.
+            send(fd, h4ck::kEngine, std::strlen(h4ck::kEngine), MSG_NOSIGNAL);
         }
-        const size_t command = std::strlen(h4ck::kReadAnswer); // Both have the same length.
+        const size_t command = std::strlen(h4ck::kReadAnswer);
         if (text.compare(0, command, h4ck::kReadAnswer) == 0)
         {
             const char* reply = readAnswer(text.substr(command)) ? "yes" : "no";
             send(fd, reply, std::strlen(reply), MSG_NOSIGNAL);
+        }
+        else if (text.compare(0, command, h4ck::kKeepAnswer) == 0 && keepAnswer(text.substr(command)))
+        {
+            send(fd, "read", 4, MSG_NOSIGNAL);
         }
         close(fd);
         if (text == h4ck::kStopVoice)
         {
             stopSpeaking();
         }
-        else if (text.compare(0, command, h4ck::kKeepAnswer) == 0)
+        else if (text.compare(0, command, h4ck::kNextAnswer) == 0)
         {
-            keepAnswer(text.substr(command));
+            const size_t end = text.find('\n', command);
+            if (end != std::string::npos)
+            {
+                std::lock_guard<std::mutex> lock(g_mutex);
+                const std::string shell = text.substr(command, end - command);
+                text.substr(end + 1) == "1" ? (void)g_aloud.insert(shell) : (void)g_aloud.erase(shell);
+            }
         }
-        else if (text.compare(0, command, h4ck::kReadAnswer) == 0)
+        else if (text.compare(0, command, h4ck::kKeepAnswer) == 0 || text.compare(0, command, h4ck::kReadAnswer) == 0)
         {
             // Done above.
         }

@@ -1,6 +1,7 @@
 // Called by the hooks of the AI CLIs. It does nothing outside h4ck shells or while the Voice window is closed.
 //   h4ck-voice-hook prompt   before an answer: tells the model to end with one spoken sentence. "Read the whole answer"
-//                            does not go to the model: the voice reads the last answer of this shell
+//                            does not go to the model: the voice reads the last answer of this shell. "Read aloud"
+//                            at the beginning of a prompt has the answer to the rest read completely
 //   h4ck-voice-hook stop     after an answer: that sentence is spoken, the answer is kept in memory for reading it
 
 #include "json.h"
@@ -18,6 +19,11 @@ constexpr const char* kRule =
     "summary of at most one short sentence. A text-to-speech voice reads only this line to the user. Write it in English, also "
     "when the answer is in another language, in plain spoken words without Markdown, code, paths, links or symbols. If you need "
     "a decision from the user, make it that question.";
+
+constexpr const char* kAloud =
+    "The h4ck Voice window is open. The user's words \"read aloud\" at the beginning are not part of the task: a text-to-speech voice reads your "
+    "complete final answer to the user, you need no tool for it. Answer the rest of the prompt in plain spoken sentences that are good to "
+    "listen to, without tables, symbols or a closing line that starts with \xE2\x99\xAA.";
 
 } // namespace
 
@@ -37,7 +43,7 @@ int main(int argc, char** argv)
         return 0;
     }
     // An engine started before an update would speak the messages it does not know.
-    const bool reads = reply == "yes";
+    const bool reads = reply == h4ck::kEngine;
     h4ck::Json json;
     h4ck::Parser parser{ input };
     const bool readable = parser.value(json);
@@ -52,7 +58,14 @@ int main(int argc, char** argv)
                                          "No answer to read yet. The Voice window must be open while an answer arrives.");
             return 0;
         }
-        std::printf("%s\n", kRule);
+        bool aloud = false;
+        if (reads && readable && prompt != nullptr && prompt->type == 's')
+        {
+            aloud = h4ck::wantsAloud(prompt->text);
+            // Also sent for other prompts: an interrupted answer leaves the wish behind.
+            h4ck::tellVoice(h4ck::kNextAnswer + std::string(shell) + (aloud ? "\n1" : "\n0"));
+        }
+        std::printf("%s\n", aloud ? kAloud : kRule);
         return 0;
     }
     if (mode != "stop" || !readable)
@@ -64,7 +77,11 @@ int main(int argc, char** argv)
     // Grok sends the summary as a second answer. It must not replace the first.
     if (reads && answer != nullptr && answer->type == 's' && !h4ck::wholeAnswer(answer->text).empty())
     {
-        h4ck::tellVoice(h4ck::kKeepAnswer + std::string(shell) + "\n" + answer->text.substr(0, 200000));
+        h4ck::tellVoice(h4ck::kKeepAnswer + std::string(shell) + "\n" + answer->text.substr(0, 200000), &reply);
+        if (reply == "read")
+        {
+            return 0;
+        }
     }
     if (!text.empty())
     {

@@ -586,7 +586,7 @@ int voice(const std::string& action, const std::string& text)
     if (action == "read")
     {
         std::string reply;
-        const bool sent = known == "yes" && h4ck::tellVoice(h4ck::kReadAnswer + text, &reply);
+        const bool sent = known == h4ck::kEngine && h4ck::tellVoice(h4ck::kReadAnswer + text, &reply);
         std::printf(reply == "yes" ? "{\"ok\":true}\n" : "{\"ok\":false,\"error\":\"%s\"}\n",
                     sent ? "no answer arrived there since the Voice window was opened" : open ? "the voice is of an older version: close and open the Voice window" :
                            "the Voice window is closed or still loading: h4ck window show Voice");
