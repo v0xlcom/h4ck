@@ -53,6 +53,12 @@ struct Session
     std::vector<char> writeQueue;
     std::string recentOutput;
     std::list<std::vector<VTermScreenCell>> scrollback;
+    // One per scrollback line: 1 when the next line continues it.
+    std::deque<uint8_t> scrollbackWrap;
+    // Lines that have left the scrollback, so a line number stays with its text.
+    int64_t scrollbackDropped = 0;
+    bool altScreen = false;
+    bool resizing = false;
 };
 
 void noteVisibleOutput(Session& session);
@@ -94,10 +100,17 @@ enum class Op
     Transcript,
     Prime,
     SaveShells,
+    ViewState,
+    Selection,
+    Paste,
+    InputMark,
 };
 
 void touchInput(Session& session);
 std::string sessionTranscript(Session& session, int maxLines);
+std::string selectionText(Session& session, int64_t line0, int col0, int64_t line1, int col1);
+bool inputMark(Session& session, int64_t line0, int col0, int64_t& line1, int& col1, bool trim, int& toStart, int& length);
+std::string pasteBytes(const std::string& text);
 struct Harness;
 bool saveShellsFile(Harness& state);
 
@@ -108,6 +121,8 @@ struct Cmd
     int a = 0;
     int b = 0;
     uint32_t codepoint = 0;
+    int64_t line0 = 0;
+    int64_t line1 = 0;
     std::string text;
     std::string text2;
     char* out = nullptr;

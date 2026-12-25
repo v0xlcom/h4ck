@@ -14,6 +14,7 @@ keywords = ["app"]
 "h4ck.browser" = {}
 "h4ck.terminal" = {}
 "h4ck.shell" = {}
+"h4ck.voice" = {}
 
 [settings.app]
 window.title = "h4ck"
@@ -28,6 +29,15 @@ runLoops.main.rateLimitUsePrecisionSleep = true
 skipOldDumpUpload = true
 url = ""
 gatherUserStory = false
+
+# The same font and menu mode as USD Composer, so the top bar matches it.
+[settings.app.font]
+file = "${fonts}/OpenSans-SemiBold.ttf"
+size = 16
+
+[settings.app.menu]
+compatibility_mode = false
+legacy_mode = false
 
 [settings.app.renderer]
 multiGpu.enabled = false

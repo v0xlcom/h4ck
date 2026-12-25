@@ -14,6 +14,8 @@
 #include <omni/kit/IAppWindow.h>
 #include <omni/ui/Frame.h>
 #include <omni/ui/ImageWithProvider.h>
+#include <omni/ui/Menu.h>
+#include <omni/ui/MenuItem.h>
 #include <omni/ui/ZStack.h>
 #include <omni/ui/StyleContainer.h>
 #include <omni/ui/Window.h>
@@ -25,6 +27,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
 #include <fstream>
@@ -109,6 +113,8 @@ struct ImGuiDraw
     Vec2 (*textSize)(const char*, const char*, bool, float) = nullptr;
     unsigned int (*colorOf)(int, float) = nullptr;
     Vec2 (*contentRegion)() = nullptr;
+    bool (*windowHovered)(int) = nullptr;
+    bool (*mouseClicked)(int, bool) = nullptr;
     bool ready = false;
 
     bool bind()
@@ -157,6 +163,8 @@ struct ImGuiDraw
             dlsym(lib, "_ZN5ImGui12CalcTextSizeEPKcS1_bf"));
         colorOf = reinterpret_cast<unsigned int (*)(int, float)>(dlsym(lib, "_ZN5ImGui11GetColorU32Eif"));
         contentRegion = reinterpret_cast<Vec2 (*)()>(dlsym(lib, "_ZN5ImGui21GetContentRegionAvailEv"));
+        windowHovered = reinterpret_cast<bool (*)(int)>(dlsym(lib, "_ZN5ImGui15IsWindowHoveredEi"));
+        mouseClicked = reinterpret_cast<bool (*)(int, bool)>(dlsym(lib, "_ZN5ImGui14IsMouseClickedEib"));
         return findWindow && context && foreground && addText && addRect && pushFull && popClip && textSize && colorOf &&
                contentRegion;
     }
@@ -177,12 +185,34 @@ struct ImGuiDraw
         }
         return contentRegion();
     }
+
+    // True when button went down this frame over the window being drawn, with no menu or window on top.
+    bool clickedHere(int button)
+    {
+        if (!bind() || windowHovered == nullptr || mouseClicked == nullptr)
+        {
+            return false;
+        }
+        unsigned char* ctx = context();
+        if (ctx == nullptr || loadPtr(ctx, 0x1c28) == nullptr)
+        {
+            return false;
+        }
+        // ImGuiHoveredFlags_RootAndChildWindows
+        return mouseClicked(button, false) && windowHovered(3);
+    }
 };
 
 Vec2 contentAvail()
 {
     static ImGuiDraw draw;
     return draw.contentAvail();
+}
+
+bool clickedHere(int button)
+{
+    static ImGuiDraw draw;
+    return draw.clickedHere(button);
 }
 
 // This Kit build has no per-tab text color. Dock tabs and title bars are drawn
@@ -392,6 +422,7 @@ public:
         m_suppressClose = true;
         m_quit.clear();
         m_update.reset();
+        m_menu.reset();
         if (m_input != nullptr && m_keys != 0)
         {
             m_input->unsubscribeToKeyboardEvents(nullptr, m_keys);
@@ -410,6 +441,35 @@ public:
     }
 
 private:
+    // A place between two cells. The line number is the one IHarness::viewState counts.
+    struct Point
+    {
+        int64_t line = 0;
+        int col = 0;
+
+        bool operator<(const Point& other) const
+        {
+            return line != other.line ? line < other.line : col < other.col;
+        }
+        bool operator==(const Point& other) const
+        {
+            return line == other.line && col == other.col;
+        }
+    };
+
+    struct Span
+    {
+        Point from;
+        Point to;
+    };
+
+    enum class MarkBy
+    {
+        eCell,
+        eWord,
+        eLine,
+    };
+
     struct Pane
     {
         int session = -1;
@@ -430,12 +490,17 @@ private:
         int scroll = 0;
         int seenHistory = -1;
         bool repaint = false;
-        bool selActive = false;
-        bool selDragging = false;
-        int selRow0 = 0;
-        int selCol0 = 0;
-        int selRow1 = 0;
-        int selCol1 = 0;
+        // Marked text runs from the earlier start to the later end of these two.
+        Span markAnchor;
+        Span markHead;
+        MarkBy markBy = MarkBy::eCell;
+        bool marking = false;
+        std::string markText;
+        std::chrono::steady_clock::time_point markSameAt{};
+        int clicks = 0;
+        int clickFrame = -1;
+        Point clickCell;
+        std::chrono::steady_clock::time_point clickAt{};
     };
 
     // The shell tab shows only the last folder of the cwd.
@@ -819,7 +884,10 @@ private:
         {
             ensurePresenter(pane);
         }
-        pollSelectionDrag();
+        pollMarking();
+        stepErase();
+        dropStaleMarks();
+        openMenu();
         retitleAll();
         takeShowRequest();
         followSelection();
@@ -831,14 +899,16 @@ private:
         // The content frame is built when it is dirty. The dock tab is drawn in that
         // same pass, so the front frame is rebuilt every update and the title is
         // painted there. A one-shot build is cleared on the next ImGui frame.
-        if (Pane* shown = findPane(interactive))
+        // Shells docked side by side are rebuilt too, because that pass is where a pane sees a click.
+        for (auto& pane : m_panes)
         {
-            if (shown->window)
+            if (pane.session != interactive && !paneInFront(pane))
             {
-                if (auto content = shown->window->getFrame())
-                {
-                    content->rebuild();
-                }
+                continue;
+            }
+            if (auto content = pane.window ? pane.window->getFrame() : nullptr)
+            {
+                content->rebuild();
             }
         }
         int blinkSession = -1;
@@ -852,19 +922,9 @@ private:
         const int previousBlink = m_blinkDrawn;
         const bool cursorOn = advanceBlink(blinkSession);
         m_blinkDrawn = blinkSession;
-        static int menuWait = 0;
-        const bool waitForMenu = omni::ui::Workspace::getWindow("h4ck") != nullptr && !menuHoldsTheTop() && menuWait < 90;
-        if (waitForMenu)
-        {
-            ++menuWait;
-        }
         for (auto& pane : m_panes)
         {
-            if (pane.window && !splitFromTerminal(pane.window) && waitForMenu)
-            {
-                pane.placeBeside = 45;
-            }
-            else if (pane.placeBeside > 0 && pane.window)
+            if (pane.placeBeside > 0 && pane.window)
             {
                 if (splitFromTerminal(pane.window) || dockRightOfTerminal(pane.window))
                 {
@@ -926,6 +986,14 @@ private:
         }
     }
 
+    // Size of one cell on screen. The image has no computed size between its rebuild and its first draw.
+    static Vec2 cellPixels()
+    {
+        const float scale = omni::ui::Workspace::getDpiScale();
+        const float safe = scale > 0.1f ? scale : 1.f;
+        return { static_cast<float>(h4ck::atlasCellWidth()) * safe, static_cast<float>(h4ck::atlasCellHeight()) * safe };
+    }
+
     bool cellAt(const Pane& pane, float screenX, float screenY, int& row, int& col) const
     {
         row = 0;
@@ -934,16 +1002,15 @@ private:
         {
             return false;
         }
-        const float width = pane.image->getComputedWidth();
-        const float height = pane.image->getComputedHeight();
-        if (width < 1.f || height < 1.f)
+        const Vec2 cell = cellPixels();
+        if (cell.x < 1.f || cell.y < 1.f)
         {
             return false;
         }
         const float localX = screenX - pane.image->getScreenPositionX();
         const float localY = screenY - pane.image->getScreenPositionY();
-        col = static_cast<int>(localX / (width / static_cast<float>(pane.cols)));
-        row = static_cast<int>(localY / (height / static_cast<float>(pane.rows)));
+        col = static_cast<int>(localX / cell.x);
+        row = static_cast<int>(localY / cell.y);
         if (col < 0)
         {
             col = 0;
@@ -963,14 +1030,15 @@ private:
         return true;
     }
 
+    carb::input::Mouse* mouseDevice() const
+    {
+        auto* window = omni::kit::getDefaultAppWindow();
+        return m_input != nullptr && window != nullptr ? window->getMouse() : nullptr;
+    }
+
     void wheelCell(const Pane& pane, int& row, int& col) const
     {
-        if (m_input == nullptr)
-        {
-            return;
-        }
-        auto* window = omni::kit::getDefaultAppWindow();
-        carb::input::Mouse* mouse = window != nullptr ? window->getMouse() : nullptr;
+        carb::input::Mouse* mouse = mouseDevice();
         if (mouse == nullptr)
         {
             return;
@@ -979,29 +1047,93 @@ private:
         cellAt(pane, point.x, point.y, row, col);
     }
 
-    static void normalizeSelection(int rows, int cols, int& r0, int& c0, int& r1, int& c1)
+    static Span markSpan(const Pane& pane)
     {
-        if (r0 > r1 || (r0 == r1 && c0 > c1))
+        return { std::min(pane.markAnchor.from, pane.markHead.from), std::max(pane.markAnchor.to, pane.markHead.to) };
+    }
+
+    static bool hasMark(const Pane& pane)
+    {
+        const Span span = markSpan(pane);
+        return span.from < span.to;
+    }
+
+    static void clearMark(Pane& pane)
+    {
+        if (hasMark(pane))
         {
-            std::swap(r0, r1);
-            std::swap(c0, c1);
+            pane.repaint = true;
         }
-        if (r0 < 0)
+        pane.markAnchor = {};
+        pane.markHead = {};
+        pane.marking = false;
+        pane.markText.clear();
+    }
+
+    // Number of the line drawn in the pane's top row.
+    int64_t topLine(const Pane& pane) const
+    {
+        int64_t first = 0;
+        const int history = m_harness->viewState(pane.session, &first, nullptr);
+        return history < 0 ? 0 : first + history - std::min(pane.scroll, history);
+    }
+
+    // The characters GNOME Terminal counts as part of a word, so a path or URL is one word.
+    static bool wordCell(const h4ck::Cell& cell)
+    {
+        const uint32_t cp = cell.codepoint;
+        if (cp >= 128)
         {
-            r0 = 0;
+            // Box drawing and block elements frame the text in AI CLIs.
+            return cp != 0xA0 && !(cp >= 0x2500 && cp <= 0x259F);
         }
-        if (r1 >= rows)
+        return (cp >= '0' && cp <= '9') || (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') ||
+               (cp != 0 && std::strchr("-,./?%&#:_=+@~", static_cast<int>(cp)) != nullptr);
+    }
+
+    // What the pointer marks: a place between cells, the word, or the line under it.
+    bool spanAt(const Pane& pane, float x, float y, MarkBy by, Span& span) const
+    {
+        int row = 0;
+        int col = 0;
+        if (m_harness == nullptr || !cellAt(pane, x, y, row, col))
         {
-            r1 = rows - 1;
+            return false;
         }
-        if (c0 < 0)
+        const int64_t line = topLine(pane) + row;
+        if (by == MarkBy::eLine)
         {
-            c0 = 0;
+            span = { { line, 0 }, { line, pane.cols } };
+            return true;
         }
-        if (c1 >= cols)
+        if (by == MarkBy::eCell)
         {
-            c1 = cols - 1;
+            const int edge = static_cast<int>(std::floor((x - pane.image->getScreenPositionX()) / cellPixels().x + 0.5f));
+            const Point point{ line, std::clamp(edge, 0, pane.cols) };
+            span = { point, point };
+            return true;
         }
+        std::vector<h4ck::Cell> cells(static_cast<size_t>(pane.rows) * pane.cols);
+        if (m_harness->copyViewport(pane.session, pane.scroll, cells.data(), pane.rows, pane.cols) < 0)
+        {
+            return false;
+        }
+        const h4ck::Cell* rowCells = cells.data() + static_cast<size_t>(row) * pane.cols;
+        int left = col;
+        int right = col + 1;
+        if (wordCell(rowCells[col]))
+        {
+            while (left > 0 && wordCell(rowCells[left - 1]))
+            {
+                --left;
+            }
+            while (right < pane.cols && wordCell(rowCells[right]))
+            {
+                ++right;
+            }
+        }
+        span = { { line, left }, { line, right } };
+        return true;
     }
 
     static void invertCell(h4ck::Cell& cell)
@@ -1011,116 +1143,347 @@ private:
         cell.bg = fg;
     }
 
-    void applySelection(Pane& pane, std::vector<h4ck::Cell>& cells) const
+    void applyMark(const Pane& pane, std::vector<h4ck::Cell>& cells) const
     {
-        if (!pane.selActive || m_cols < 1 || m_rows < 1)
+        if (!hasMark(pane))
         {
             return;
         }
-        int r0 = pane.selRow0;
-        int c0 = pane.selCol0;
-        int r1 = pane.selRow1;
-        int c1 = pane.selCol1;
-        normalizeSelection(m_rows, m_cols, r0, c0, r1, c1);
-        for (int row = r0; row <= r1; ++row)
+        const Span span = markSpan(pane);
+        const int64_t top = topLine(pane);
+        for (int row = 0; row < m_rows; ++row)
         {
-            const int left = row == r0 ? c0 : 0;
-            const int right = row == r1 ? c1 : m_cols - 1;
-            for (int col = left; col <= right; ++col)
+            const int64_t line = top + row;
+            if (line < span.from.line || line > span.to.line)
+            {
+                continue;
+            }
+            const int left = line == span.from.line ? span.from.col : 0;
+            const int right = line == span.to.line ? std::min(span.to.col, m_cols) : m_cols;
+            for (int col = left; col < right; ++col)
             {
                 invertCell(cells[static_cast<size_t>(row) * m_cols + col]);
             }
         }
     }
 
-    std::string selectionText(const Pane& pane) const
+    std::string readMark(const Pane& pane) const
     {
-        if (!pane.selActive || m_harness == nullptr)
+        if (!hasMark(pane) || m_harness == nullptr)
         {
             return {};
         }
-        std::vector<h4ck::Cell> cells(static_cast<size_t>(m_rows) * m_cols);
-        const int history = m_harness->copyViewport(pane.session, pane.scroll, cells.data(), m_rows, m_cols);
-        if (history < 0)
+        const Span span = markSpan(pane);
+        std::string text(4096, '\0');
+        for (int attempt = 0; attempt < 3; ++attempt)
         {
-            return {};
+            const int length = m_harness->copySelection(pane.session, span.from.line, span.from.col, span.to.line,
+                                                        span.to.col, text.data(), static_cast<int>(text.size()));
+            if (length < 0)
+            {
+                return {};
+            }
+            if (length < static_cast<int>(text.size()))
+            {
+                text.resize(static_cast<size_t>(length));
+                return text;
+            }
+            text.assign(static_cast<size_t>(length) + 1024, '\0');
         }
-        int r0 = pane.selRow0;
-        int c0 = pane.selCol0;
-        int r1 = pane.selRow1;
-        int c1 = pane.selCol1;
-        normalizeSelection(m_rows, m_cols, r0, c0, r1, c1);
-        std::string out;
-        for (int row = r0; row <= r1; ++row)
-        {
-            if (row != r0)
-            {
-                out.push_back('\n');
-            }
-            const int left = row == r0 ? c0 : 0;
-            const int right = row == r1 ? c1 : m_cols - 1;
-            std::string line;
-            for (int col = left; col <= right; ++col)
-            {
-                const h4ck::Cell& cell = cells[static_cast<size_t>(row) * m_cols + col];
-                const uint32_t cp = cell.codepoint;
-                if (cp == 0 || cp == ' ')
-                {
-                    line.push_back(' ');
-                }
-                else if (cp < 128)
-                {
-                    line.push_back(static_cast<char>(cp));
-                }
-            }
-            while (!line.empty() && line.back() == ' ')
-            {
-                line.pop_back();
-            }
-            out += line;
-        }
-        return out;
+        return {};
     }
 
-    void copySelectionToClipboard(const Pane& pane)
+    static void copyText(const std::string& text)
     {
-        const std::string text = selectionText(pane);
-        if (text.empty())
-        {
-            return;
-        }
         auto* windowing = carb::getCachedInterface<carb::windowing::IWindowing>();
-        if (windowing != nullptr && windowing->setClipboard != nullptr)
+        if (!text.empty() && windowing != nullptr && windowing->setClipboard != nullptr)
         {
             windowing->setClipboard(nullptr, text.c_str());
         }
     }
 
-    void pasteFromClipboard()
+    static std::string clipboardText()
     {
-        if (m_harness == nullptr || m_session < 0)
+        auto* windowing = carb::getCachedInterface<carb::windowing::IWindowing>();
+        const char* text =
+            windowing != nullptr && windowing->getClipboard != nullptr ? windowing->getClipboard(nullptr) : nullptr;
+        return text != nullptr ? text : "";
+    }
+
+    void pasteInto(int session)
+    {
+        const std::string text = clipboardText();
+        if (m_harness == nullptr || text.empty())
         {
             return;
         }
-        auto* windowing = carb::getCachedInterface<carb::windowing::IWindowing>();
-        if (windowing != nullptr && windowing->getClipboard != nullptr)
+        if (Pane* pane = findPane(session))
         {
-            const char* text = windowing->getClipboard(nullptr);
-            if (text != nullptr)
+            pane->scroll = 0;
+            pane->repaint = true;
+        }
+        m_harness->pasteText(session, text.data(), static_cast<int>(text.size()));
+    }
+
+    // Called while the pane's window is drawn. omni.ui reports a press only to a widget that already existed
+    // on the frame before, and the pane's widgets are rebuilt every frame.
+    void takeClicks(int session)
+    {
+        const bool left = clickedHere(0);
+        const bool right = clickedHere(1);
+        Pane* pane = findPane(session);
+        carb::input::Mouse* mouse = mouseDevice();
+        if ((!left && !right) || pane == nullptr || pane->image == nullptr || mouse == nullptr ||
+            pane->clickFrame == m_frame)
+        {
+            return;
+        }
+        const carb::Float2 at = m_input->getMouseCoordsPixel(mouse);
+        if (at.x < pane->image->getScreenPositionX() || at.y < pane->image->getScreenPositionY())
+        {
+            return;
+        }
+        pane->clickFrame = m_frame;
+        activate(session);
+        arm();
+        if (left)
+        {
+            pressLeft(*pane, (polledMods() & h4ck::kModShift) != 0);
+            return;
+        }
+        const float scale = omni::ui::Workspace::getDpiScale();
+        const float safe = scale > 0.1f ? scale : 1.f;
+        m_menuSession = session;
+        m_menuX = at.x / safe;
+        m_menuY = at.y / safe;
+    }
+
+    void pressLeft(Pane& pane, bool extend)
+    {
+        carb::input::Mouse* mouse = mouseDevice();
+        if (mouse == nullptr)
+        {
+            return;
+        }
+        const carb::Float2 at = m_input->getMouseCoordsPixel(mouse);
+        if (extend && hasMark(pane))
+        {
+            pane.marking = true;
+            return;
+        }
+        int row = 0;
+        int col = 0;
+        if (!cellAt(pane, at.x, at.y, row, col))
+        {
+            return;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        const Point cell{ topLine(pane) + row, col };
+        const bool again = cell == pane.clickCell && now - pane.clickAt < std::chrono::milliseconds(400);
+        pane.clicks = again ? pane.clicks % 3 + 1 : 1;
+        pane.clickCell = cell;
+        pane.clickAt = now;
+        clearMark(pane);
+        pane.markBy = pane.clicks == 1 ? MarkBy::eCell : pane.clicks == 2 ? MarkBy::eWord : MarkBy::eLine;
+        Span span;
+        if (spanAt(pane, at.x, at.y, pane.markBy, span))
+        {
+            pane.markAnchor = span;
+            pane.markHead = span;
+            pane.marking = true;
+            pane.repaint = true;
+        }
+    }
+
+    // Marked text that a program has since replaced is no longer what the user marked. AI CLIs erase and
+    // redraw the same text, so a short difference does not count.
+    void dropStaleMarks()
+    {
+        const auto now = std::chrono::steady_clock::now();
+        for (auto& pane : m_panes)
+        {
+            if (pane.marking || !hasMark(pane))
             {
-                m_harness->writeBytes(m_session, text, static_cast<int>(std::strlen(text)));
+                continue;
+            }
+            if (readMark(pane) == pane.markText)
+            {
+                pane.markSameAt = now;
+            }
+            else if (now - pane.markSameAt > std::chrono::milliseconds(300))
+            {
+                clearMark(pane);
             }
         }
     }
 
-    void handleRightClick(Pane& pane)
+    bool canErase(const Pane& pane) const
     {
-        if (pane.selActive && !selectionText(pane).empty())
+        if (!hasMark(pane) || m_harness == nullptr)
         {
-            copySelectionToClipboard(pane);
+            return false;
+        }
+        Span span = markSpan(pane);
+        int toStart = 0;
+        int length = 0;
+        return m_harness->inputMark(pane.session, span.from.line, span.from.col, &span.to.line, &span.to.col, true,
+                                    &toStart, &length) == 1;
+    }
+
+    void sendKeys(int session, int key, int count)
+    {
+        for (int i = 0; i < count; ++i)
+        {
+            m_harness->sendKey(session, key, h4ck::kModNone);
+        }
+    }
+
+    // The text belongs to the program, so it is erased with the keys a user would press: arrows to its start,
+    // arrows to its end, then Backspace. Each step waits until the cursor is seen there. If it goes anywhere
+    // else, nothing is erased.
+    void eraseMark(int session)
+    {
+        Pane* pane = findPane(session);
+        if (pane == nullptr || !canErase(*pane))
+        {
             return;
         }
-        pasteFromClipboard();
+        m_erase = {};
+        m_erase.session = session;
+        m_erase.span = markSpan(*pane);
+        m_erase.text = pane->markText;
+        int toStart = 0;
+        int length = 0;
+        m_harness->inputMark(session, m_erase.span.from.line, m_erase.span.from.col, &m_erase.span.to.line,
+                             &m_erase.span.to.col, true, &toStart, &length);
+        pane->scroll = 0;
+        pane->repaint = true;
+        m_erase.seen = toStart;
+        m_erase.seenAt = std::chrono::steady_clock::now();
+        sendKeys(session, toStart > 0 ? VTERM_KEY_RIGHT : VTERM_KEY_LEFT, std::abs(toStart));
+    }
+
+    void stepErase()
+    {
+        if (m_erase.session < 0)
+        {
+            return;
+        }
+        Pane* pane = findPane(m_erase.session);
+        Span span = m_erase.span;
+        int toStart = 0;
+        int length = 0;
+        if (pane == nullptr || !hasMark(*pane) || pane->markText != m_erase.text ||
+            m_harness->inputMark(m_erase.session, span.from.line, span.from.col, &span.to.line, &span.to.col, false,
+                                 &toStart, &length) != 1)
+        {
+            m_erase.session = -1;
+            return;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (toStart != m_erase.seen)
+        {
+            m_erase.seen = toStart;
+            m_erase.seenAt = now;
+        }
+        const bool settled = now - m_erase.seenAt > std::chrono::milliseconds(250);
+        if (!m_erase.atStart)
+        {
+            if (toStart != 0 && !settled)
+            {
+                return;
+            }
+            // The cursor stops short of the start when the mark includes the prompt.
+            const int count = length + toStart;
+            if (toStart > 0 || count < 1)
+            {
+                m_erase.session = -1;
+                return;
+            }
+            m_erase.atStart = true;
+            m_erase.count = count;
+            m_erase.seenAt = now;
+            sendKeys(m_erase.session, VTERM_KEY_RIGHT, count);
+            return;
+        }
+        if (toStart == -length && readMark(*pane) == m_erase.text)
+        {
+            sendKeys(m_erase.session, VTERM_KEY_BACKSPACE, m_erase.count);
+            clearMark(*pane);
+            m_erase.session = -1;
+        }
+        else if (settled)
+        {
+            m_erase.session = -1;
+        }
+    }
+
+    // Ctrl+C, Ctrl+X and Ctrl+V. False leaves the key to the program, so Ctrl+C still interrupts.
+    bool clipboardKey(carb::input::KeyboardInput key, int mods)
+    {
+        using carb::input::KeyboardInput;
+        Pane* pane = findPane(m_session);
+        if (mods != h4ck::kModCtrl || pane == nullptr)
+        {
+            return false;
+        }
+        if (key == KeyboardInput::eC && !pane->markText.empty())
+        {
+            copyText(pane->markText);
+            // The next Ctrl+C interrupts.
+            clearMark(*pane);
+            return true;
+        }
+        if (key == KeyboardInput::eX && canErase(*pane))
+        {
+            copyText(pane->markText);
+            eraseMark(m_session);
+            return true;
+        }
+        if (key == KeyboardInput::eV && !clipboardText().empty())
+        {
+            pasteInto(m_session);
+            return true;
+        }
+        return false;
+    }
+
+    // Built on the update after the click. Inside the click the pane is still being drawn.
+    void openMenu()
+    {
+        if (m_menuSession < 0)
+        {
+            return;
+        }
+        const int session = m_menuSession;
+        m_menuSession = -1;
+        const Pane* pane = findPane(session);
+        if (pane == nullptr)
+        {
+            return;
+        }
+        const std::string marked = hasMark(*pane) ? pane->markText : std::string();
+        m_menu = omni::ui::Menu::create("Shell");
+        m_menu->setTearable(false);
+        omni::ui::ContainerStack::instance().push(m_menu);
+        const bool erasable = canErase(*pane);
+        auto cutItem = omni::ui::MenuItem::create("Cut");
+        cutItem->setEnabled(erasable);
+        cutItem->setTriggeredFn([this, session, marked]() {
+            copyText(marked);
+            eraseMark(session);
+        });
+        auto copy = omni::ui::MenuItem::create("Copy");
+        copy->setEnabled(!marked.empty());
+        copy->setTriggeredFn([marked]() { copyText(marked); });
+        auto paste = omni::ui::MenuItem::create("Paste");
+        paste->setEnabled(!clipboardText().empty());
+        paste->setTriggeredFn([this, session]() { pasteInto(session); });
+        auto erase = omni::ui::MenuItem::create("Delete");
+        erase->setEnabled(erasable);
+        erase->setTriggeredFn([this, session]() { eraseMark(session); });
+        omni::ui::ContainerStack::instance().pop();
+        m_menu->showAt(m_menuX, m_menuY);
     }
 
     bool gpuReady() const
@@ -1141,36 +1504,70 @@ private:
         }
     }
 
-    void pollSelectionDrag()
+    // The pane's widgets are rebuilt every frame, so a drag is followed here and not through their callbacks.
+    void pollMarking()
     {
-        if (m_input == nullptr)
-        {
-            return;
-        }
-        auto* window = omni::kit::getDefaultAppWindow();
-        carb::input::Mouse* mouse = window != nullptr ? window->getMouse() : nullptr;
+        carb::input::Mouse* mouse = mouseDevice();
         if (mouse == nullptr)
         {
             return;
         }
-        const carb::Float2 point = m_input->getMouseCoordsPixel(mouse);
+        const bool down = m_input->getMouseValue(mouse, carb::input::MouseInput::eLeftButton) > 0.5f;
+        const carb::Float2 at = m_input->getMouseCoordsPixel(mouse);
         for (auto& pane : m_panes)
         {
-            if (!pane.selDragging || !paneInFront(pane))
+            if (!pane.marking)
             {
                 continue;
             }
-            int row = 0;
-            int col = 0;
-            if (cellAt(pane, point.x, point.y, row, col))
+            Span span;
+            if (paneInFront(pane) && pane.image != nullptr)
             {
-                if (row != pane.selRow1 || col != pane.selCol1)
+                if (down && m_frame % 3 == 0)
                 {
-                    pane.selRow1 = row;
-                    pane.selCol1 = col;
+                    scrollWhileMarking(pane, at.y);
+                }
+                if (spanAt(pane, at.x, at.y, pane.markBy, span) &&
+                    !(span.from == pane.markHead.from && span.to == pane.markHead.to))
+                {
+                    pane.markHead = span;
                     pane.repaint = true;
                 }
             }
+            if (!down)
+            {
+                pane.marking = false;
+                pane.markText = readMark(pane);
+                pane.markSameAt = std::chrono::steady_clock::now();
+                if (pane.markText.empty())
+                {
+                    clearMark(pane);
+                }
+            }
+        }
+    }
+
+    // Dragging past the top or bottom edge brings more lines into view.
+    void scrollWhileMarking(Pane& pane, float y)
+    {
+        const float top = pane.image->getScreenPositionY();
+        const float bottom = top + cellPixels().y * static_cast<float>(pane.rows);
+        int64_t first = 0;
+        int alt = 0;
+        const int history = m_harness->viewState(pane.session, &first, &alt);
+        if (alt != 0)
+        {
+            return;
+        }
+        if (y < top && pane.scroll < history)
+        {
+            ++pane.scroll;
+            pane.repaint = true;
+        }
+        else if (y > bottom && pane.scroll > 0)
+        {
+            --pane.scroll;
+            pane.repaint = true;
         }
     }
 
@@ -1255,31 +1652,6 @@ private:
         {
             cells[static_cast<size_t>(cursorRow - row0) * static_cast<size_t>(m_cols) + static_cast<size_t>(cursorCol)].flags &= ~8u;
         }
-        if (Pane* pane = findPane(m_session))
-        {
-            if (pane->scroll == 0 && pane->selActive)
-            {
-                int r0 = pane->selRow0;
-                int c0 = pane->selCol0;
-                int r1 = pane->selRow1;
-                int c1 = pane->selCol1;
-                normalizeSelection(m_rows, m_cols, r0, c0, r1, c1);
-                for (int local = 0; local < copied; ++local)
-                {
-                    const int row = row0 + local;
-                    if (row < r0 || row > r1)
-                    {
-                        continue;
-                    }
-                    const int left = row == r0 ? c0 : 0;
-                    const int right = row == r1 ? c1 : m_cols - 1;
-                    for (int col = left; col <= right; ++col)
-                    {
-                        invertCell(cells[static_cast<size_t>(local) * m_cols + col]);
-                    }
-                }
-            }
-        }
         H4ckFrameRange frameRange;
         h4ck::presenterPaint(m_presenter, cells.data(), m_cols, row0, copied, m_rows, m_provider.get());
     }
@@ -1333,10 +1705,7 @@ private:
                 cell.flags &= ~8u;
             }
         }
-        if (Pane* pane = findPane(m_session))
-        {
-            applySelection(*pane, cells);
-        }
+        applyMark(pane, cells);
         H4ckFrameRange frameRange;
         h4ck::presenterPaint(m_presenter, cells.data(), m_cols, 0, m_rows, m_rows, m_provider.get());
     }
@@ -1349,7 +1718,8 @@ private:
         }
         if (Pane* pane = findPane(m_session))
         {
-            if (pane->scroll > 0 || pane->repaint)
+            // Marked text is drawn with the whole view, because its rows move as output scrolls.
+            if (pane->scroll > 0 || pane->repaint || hasMark(*pane))
             {
                 paintScrolled(*pane, showCursor);
                 pane->repaint = pane->scroll > 0;
@@ -1421,24 +1791,6 @@ private:
         }
         const uint32_t dock = window->getDockId();
         return dock != 0 && dock != spaces->getDockId();
-    }
-
-    bool menuHoldsTheTop() const
-    {
-        auto menu = omni::ui::Workspace::getWindow("h4ck");
-        if (!menu || !menu->isDocked())
-        {
-            return false;
-        }
-        const uint32_t id = menu->getDockId();
-        if (id == 0 || omni::ui::Workspace::getDockPosition(id) != omni::ui::WindowHandle::DockPosition::eTop)
-        {
-            return false;
-        }
-        const float height = omni::ui::Workspace::getDockIdHeight(id);
-        const float width = omni::ui::Workspace::getDockIdWidth(id);
-        const float main = omni::ui::Workspace::getMainWindowWidth();
-        return height >= 1.f && height <= 80.f && main > 1.f && width + 8.f >= main;
     }
 
     bool dockRightOfTerminal(const std::shared_ptr<omni::ui::Window>& window)
@@ -1541,18 +1893,10 @@ private:
         auto wheel = [this, session](float x, float y, carb::input::KeyboardModifierFlags) {
             onWheel(session, x, y);
         };
-        frame->setMousePressedFn([this, session](float, float, int32_t, carb::input::KeyboardModifierFlags) {
-            const Pane* pane = findPane(session);
-            if (pane == nullptr || !paneInFront(*pane))
-            {
-                return;
-            }
-            activate(session);
-            arm();
-        });
         frame->setMouseWheelFn(wheel);
         frame->setScrollOnlyWindowHovered(false);
         frame->setBuildFn([this, frame, provider, session, wheel]() {
+            takeClicks(session);
             if (Pane* pane = findPane(session))
             {
                 const Vec2 avail = contentAvail();
@@ -1571,56 +1915,6 @@ private:
             omni::ui::ContainerStack::instance().push(layer);
             auto image = omni::ui::ImageWithProvider::create(std::static_pointer_cast<omni::ui::ImageProvider>(provider));
             image->setAlignment(omni::ui::Alignment::eLeftTop);
-            image->setMousePressedFn([this, session](float x, float y, int32_t button,
-                                                     carb::input::KeyboardModifierFlags mods) {
-                Pane* pane = findPane(session);
-                if (pane == nullptr || !paneInFront(*pane))
-                {
-                    return;
-                }
-                activate(session);
-                arm();
-                const bool shift = (static_cast<int>(mods) & h4ck::kModShift) != 0;
-                if (button == 1)
-                {
-                    bind(*pane);
-                    handleRightClick(*pane);
-                    return;
-                }
-                if (button != 0)
-                {
-                    return;
-                }
-                if (shift)
-                {
-                    int row = 0;
-                    int col = 0;
-                    if (!cellAt(*pane, x, y, row, col))
-                    {
-                        return;
-                    }
-                    pane->selActive = true;
-                    pane->selDragging = true;
-                    pane->selRow0 = row;
-                    pane->selCol0 = col;
-                    pane->selRow1 = row;
-                    pane->selCol1 = col;
-                    pane->repaint = true;
-                    return;
-                }
-                pane->selActive = false;
-                pane->selDragging = false;
-            });
-            image->setMouseReleasedFn([this, session](float, float, int32_t button, carb::input::KeyboardModifierFlags) {
-                if (button != 0)
-                {
-                    return;
-                }
-                if (Pane* pane = findPane(session))
-                {
-                    pane->selDragging = false;
-                }
-            });
             image->setMouseWheelFn(wheel);
             image->setScrollOnlyWindowHovered(false);
             useSession(session);
@@ -1752,6 +2046,10 @@ private:
         }
         m_cols = cols;
         m_rows = rows;
+        if (Pane* pane = findPane(m_session))
+        {
+            clearMark(*pane);
+        }
         m_harness->resize(m_session, rows, cols);
         fitImage();
     }
@@ -1918,12 +2216,18 @@ private:
     void emitKey(carb::input::KeyboardInput key, int mods)
     {
         m_wakeCursor = true;
+        // Typing moves the cursor that an unfinished Cut or Delete is following.
+        m_erase.session = -1;
         if (key == carb::input::KeyboardInput::eCapsLock)
         {
             m_caps = !m_caps;
             return;
         }
-        stickToLive();
+        // Copying leaves the view where it is.
+        if (!((mods & h4ck::kModCtrl) && (mods & h4ck::kModShift) && key == carb::input::KeyboardInput::eC))
+        {
+            stickToLive();
+        }
         if (key == carb::input::KeyboardInput::eNumpadEnter)
         {
             m_harness->sendKey(m_session, VTERM_KEY_ENTER, mods);
@@ -1958,6 +2262,12 @@ private:
         {
             return;
         }
+        // Keys pressed while the Copy and Paste menu is open are not for the shell.
+        const bool menuOpen = m_menu != nullptr && m_menu->isShown();
+        if (menuOpen && keyDown(carb::input::KeyboardInput::eEscape))
+        {
+            m_menu->hide();
+        }
         const int mods = polledMods();
         const int count = static_cast<int>(carb::input::KeyboardInput::eCount);
         for (int i = 1; i < count && i < static_cast<int>(sizeof m_held); ++i)
@@ -1976,7 +2286,18 @@ private:
                 m_held[i] = 0;
                 continue;
             }
+            if (menuOpen)
+            {
+                m_held[i] = 250;
+                continue;
+            }
             const bool first = m_held[i] == 0;
+            if (first && clipboardKey(key, mods))
+            {
+                // No repeat: a held Ctrl+C must not go on to interrupt.
+                m_held[i] = 250;
+                continue;
+            }
             const bool repeat = m_held[i] == 18 || (m_held[i] > 18 && ((m_held[i] - 18) % 3) == 0);
             if (first || (repeat && key != carb::input::KeyboardInput::eCapsLock))
             {
@@ -1999,21 +2320,13 @@ private:
         {
             if (Pane* pane = findPane(m_session))
             {
-                copySelectionToClipboard(*pane);
+                copyText(pane->markText);
             }
             return;
         }
         if ((mods & h4ck::kModCtrl) && (mods & h4ck::kModShift) && keyboardKey == carb::input::KeyboardInput::eV)
         {
-            auto* windowing = carb::getCachedInterface<carb::windowing::IWindowing>();
-            if (windowing != nullptr && windowing->getClipboard != nullptr)
-            {
-                const char* text = windowing->getClipboard(nullptr);
-                if (text != nullptr)
-                {
-                    m_harness->writeBytes(m_session, text, static_cast<int>(std::strlen(text)));
-                }
-            }
+            pasteInto(m_session);
             return;
         }
         const int mapped = vtermKey(keyboardKey);
@@ -2063,6 +2376,21 @@ private:
     int m_frame = 0;
     int m_wheelFrame = -1;
     int m_gpuWarmupFrames = 120;
+    std::shared_ptr<omni::ui::Menu> m_menu;
+    int m_menuSession = -1;
+    struct Erase
+    {
+        int session = -1;
+        Span span;
+        std::string text;
+        bool atStart = false;
+        int count = 0;
+        int seen = 0;
+        std::chrono::steady_clock::time_point seenAt{};
+    };
+    Erase m_erase;
+    float m_menuX = 0.f;
+    float m_menuY = 0.f;
 };
 
 const carb::PluginImplDesc kPluginImpl = {

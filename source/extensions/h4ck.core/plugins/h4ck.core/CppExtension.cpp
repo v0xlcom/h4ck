@@ -324,6 +324,66 @@ void fillInterface(h4ck::IHarness& iface)
         h4ck::submit(cmd);
         return cmd.ok ? cmd.result : -1;
     };
+    iface.viewState = [](int session, int64_t* firstLine, int* altScreen) {
+        Cmd cmd{ Op::ViewState };
+        cmd.session = session;
+        h4ck::submit(cmd);
+        if (!cmd.ok)
+        {
+            return -1;
+        }
+        if (firstLine != nullptr)
+        {
+            *firstLine = cmd.line0;
+        }
+        if (altScreen != nullptr)
+        {
+            *altScreen = cmd.a;
+        }
+        return cmd.result;
+    };
+    iface.copySelection = [](int session, int64_t line0, int col0, int64_t line1, int col1, char* text, int cap) {
+        Cmd cmd{ Op::Selection };
+        cmd.session = session;
+        cmd.line0 = line0;
+        cmd.a = col0;
+        cmd.line1 = line1;
+        cmd.b = col1;
+        cmd.out = text;
+        cmd.outCap = cap;
+        h4ck::submit(cmd);
+        return cmd.ok ? cmd.result : -1;
+    };
+    iface.inputMark = [](int session, int64_t line0, int col0, int64_t* line1, int* col1, bool trim, int* toStart,
+                         int* length) {
+        Cmd cmd{ Op::InputMark };
+        cmd.session = session;
+        cmd.line0 = line0;
+        cmd.a = col0;
+        cmd.line1 = *line1;
+        cmd.b = *col1;
+        cmd.codepoint = trim ? 1u : 0u;
+        h4ck::submit(cmd);
+        if (!cmd.ok || cmd.result == 0)
+        {
+            return 0;
+        }
+        *line1 = cmd.line1;
+        *col1 = cmd.b;
+        *toStart = cmd.outCap;
+        *length = cmd.out2Cap;
+        return 1;
+    };
+    iface.pasteText = [](int session, const char* text, int length) {
+        Cmd cmd{ Op::Paste };
+        cmd.session = session;
+        if (text != nullptr && length > 0)
+        {
+            cmd.text.assign(text, static_cast<size_t>(length));
+        }
+        h4ck::submit(cmd);
+        return cmd.ok;
+    };
     iface.takeBrowserRequest = [](char* action, int actionCap, char* url, int urlCap) {
         return h4ck::takeBrowserRequest(action, actionCap, url, urlCap);
     };

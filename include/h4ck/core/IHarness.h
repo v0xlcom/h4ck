@@ -108,6 +108,26 @@ struct IHarness
 
     // Terminal registers the shells.json metadata hook. hook is a ShellSaveMetaFn.
     void(CARB_ABI* setShellSaveMetaHook)(void* hook);
+
+    // Returns the scrollback length, or -1. firstLine is the number of the oldest kept line. A line keeps its
+    // number while it scrolls, so the live screen starts at firstLine plus the returned length.
+    // altScreen is 1 while a full-screen program is drawing.
+    int(CARB_ABI* viewState)(int session, int64_t* firstLine, int* altScreen);
+
+    // Text from (line0, col0) up to but not including (line1, col1), as UTF-8. Lines are numbered as in viewState.
+    // Wrapped rows are joined. Returns the full length, which can exceed what fits in cap, or -1.
+    int(CARB_ABI* copySelection)(int session, int64_t line0, int col0, int64_t line1, int col1, char* text, int cap);
+
+    // Pastes as a terminal does: newlines become Enter, control characters are dropped, and the text is
+    // bracketed when the program asked for that.
+    bool(CARB_ABI* pasteText)(int session, const char* text, int length);
+
+    // Returns 1 when the text from (line0, col0) to (line1, col1) is on the line with the cursor and the program
+    // reads single keys, so arrow keys and Backspace can edit it. toStart is the number of characters from the
+    // cursor to the start, negative when the start is to the left. length is the number of characters in the text.
+    // With trim, blank cells after the text are cut from line1 and col1.
+    int(CARB_ABI* inputMark)(int session, int64_t line0, int col0, int64_t* line1, int* col1, bool trim, int* toStart,
+                             int* length);
 };
 
 } // namespace h4ck

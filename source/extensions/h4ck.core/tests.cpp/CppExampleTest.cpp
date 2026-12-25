@@ -167,6 +167,111 @@ TEST_SUITE("h4ck.core")
         CHECK(api->saveSpaces());
     }
 
+    TEST_CASE("cursor shown again without a move is drawn")
+    {
+        h4ck::IHarness* api = harness();
+        REQUIRE(api != nullptr);
+        const int session = api->spawn(nullptr);
+        REQUIRE(session > 0);
+        REQUIRE(waitFor(api, session, "$", 3000));
+        const char line[] = "clear; printf '\\033[?25l\\033[5;5H\\033[?25h'; sleep 5\n";
+        CHECK(api->writeBytes(session, line, static_cast<int>(sizeof line) - 1));
+        h4ck::Cell cells[128];
+        bool drawn = false;
+        for (int i = 0; i < 40 && !drawn; ++i)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            drawn = api->copyRow(session, 4, cells, 128) > 4 && (cells[4].flags & 8u) != 0u;
+        }
+        CHECK(drawn);
+        CHECK(api->closeSession(session));
+    }
+
+    TEST_CASE("selection keeps utf-8, joins wrapped rows and follows scrolling")
+    {
+        h4ck::IHarness* api = harness();
+        REQUIRE(api != nullptr);
+        const int session = api->spawn(nullptr);
+        REQUIRE(session > 0);
+        REQUIRE(waitFor(api, session, "$", 3000));
+        CHECK(api->resize(session, 24, 40));
+        // Row 0 has UTF-8 and a wide character, rows 1 and 2 are one 50-character line.
+        const char line[] = "clear; printf 'h\\303\\251 \\346\\274\\242 x\\n%050d\\nEN''D\\n' 7\n";
+        CHECK(api->writeBytes(session, line, static_cast<int>(sizeof line) - 1));
+        REQUIRE(waitFor(api, session, "END", 3000));
+        int64_t first = 0;
+        int alt = -1;
+        const int history = api->viewState(session, &first, &alt);
+        REQUIRE(history >= 0);
+        CHECK(alt == 0);
+        const int64_t top = first + history;
+        const std::string want = "h\303\251 \346\274\242 x\n" + std::string(49, '0') + "7\nEND";
+        char text[512] = {};
+        CHECK(api->copySelection(session, top, 0, top + 3, 3, text, sizeof text) == static_cast<int>(want.size()));
+        CHECK(std::string(text) == want);
+        const char fill[] = "seq 1 60; printf 'FIL''LED\\n'\n";
+        CHECK(api->writeBytes(session, fill, static_cast<int>(sizeof fill) - 1));
+        REQUIRE(waitFor(api, session, "FILLED", 3000));
+        CHECK(api->copySelection(session, top, 0, top + 3, 3, text, sizeof text) == static_cast<int>(want.size()));
+        CHECK(std::string(text) == want);
+        CHECK(api->closeSession(session));
+    }
+
+    TEST_CASE("paste is bracketed and cannot end its own bracket")
+    {
+        h4ck::IHarness* api = harness();
+        REQUIRE(api != nullptr);
+        const int session = api->spawn(nullptr);
+        REQUIRE(session > 0);
+        REQUIRE(waitFor(api, session, "$", 3000));
+        const char line[] = "printf '\\033[?2004hREA''DY\\n'; stty raw -echo; head -c 18 | od -An -c -w18; stty sane\n";
+        CHECK(api->writeBytes(session, line, static_cast<int>(sizeof line) - 1));
+        REQUIRE(waitFor(api, session, "READY", 3000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        const char paste[] = "a\n\033b\r\nc";
+        CHECK(api->pasteText(session, paste, static_cast<int>(sizeof paste) - 1));
+        // 17 bytes arrive: ESC[200~ a CR b CR c ESC[201~. One more ends head.
+        CHECK(api->writeBytes(session, "Z", 1));
+        CHECK(waitFor(api, session, "033   [   2   0   0   ~   a  \\r   b  \\r   c 033   [   2   0   1   ~   Z", 3000));
+        CHECK(api->closeSession(session));
+    }
+
+    TEST_CASE("only text on the input line can be edited")
+    {
+        h4ck::IHarness* api = harness();
+        REQUIRE(api != nullptr);
+        const int session = api->spawn(nullptr);
+        REQUIRE(session > 0);
+        REQUIRE(waitFor(api, session, "$", 3000));
+        const char line[] = "PS1='> '; clear; echo RE''ADY\n";
+        CHECK(api->writeBytes(session, line, static_cast<int>(sizeof line) - 1));
+        REQUIRE(waitFor(api, session, "READY\n>", 3000));
+        CHECK(api->writeBytes(session, "one two", 7));
+        REQUIRE(waitFor(api, session, "> one two", 3000));
+        int64_t top = 0;
+        top += api->viewState(session, &top, nullptr);
+        int toStart = 0;
+        int length = 0;
+        // The whole row: blanks after the text do not count.
+        int64_t endLine = top + 1;
+        int endCol = 80;
+        CHECK(api->inputMark(session, top + 1, 2, &endLine, &endCol, true, &toStart, &length) == 1);
+        CHECK(endCol == 9);
+        CHECK(toStart == -7);
+        CHECK(length == 7);
+        // Output is not input.
+        endLine = top;
+        endCol = 5;
+        CHECK(api->inputMark(session, top, 0, &endLine, &endCol, true, &toStart, &length) == 0);
+        // While a command runs, keys would be echoed as text.
+        CHECK(api->writeBytes(session, "\025sleep 5\n", 9));
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        endLine = top + 2;
+        endCol = 5;
+        CHECK(api->inputMark(session, top + 2, 0, &endLine, &endCol, false, &toStart, &length) == 0);
+        CHECK(api->closeSession(session));
+    }
+
     TEST_CASE("status cells dirty and wait")
     {
         h4ck::IHarness* api = harness();

@@ -1,3 +1,5 @@
+#include "../voice/link.h"
+
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -23,6 +25,7 @@ void usage()
                  "       h4ck session list|spawn|close|write|paste|resize|key|char|screen|cells|dirty|output|scrollback|select|selected|save|cwd|mouse|wait|wait-exit ...\n"
                  "       h4ck window list|show|hide|focus ...\n"
                  "       h4ck browser open|status|screenshot|wait|mouse|type|press ...\n"
+                 "       h4ck voice status|say|read|stop ...\n"
                  "       h4ck app status|start|quit|reload\n"
                  "       h4ck layout save\n"
                  "       h4ck console read|copy|clear\n"
@@ -570,6 +573,39 @@ int openBrowser(const std::string& url, bool newTab)
 
 } // namespace
 
+// The voice engine has its own socket, which exists while the Voice window is open.
+int voice(const std::string& action, const std::string& text)
+{
+    std::string known;
+    const bool open = h4ck::tellVoice("", &known);
+    if (action == "status")
+    {
+        std::printf("{\"ok\":true,\"open\":%s}\n", open ? "true" : "false");
+        return 0;
+    }
+    if (action == "read")
+    {
+        std::string reply;
+        const bool sent = known == "yes" && h4ck::tellVoice(h4ck::kReadAnswer + text, &reply);
+        std::printf(reply == "yes" ? "{\"ok\":true}\n" : "{\"ok\":false,\"error\":\"%s\"}\n",
+                    sent ? "no answer arrived there since the Voice window was opened" : open ? "the voice is of an older version: close and open the Voice window" :
+                           "the Voice window is closed or still loading: h4ck window show Voice");
+        return reply == "yes" ? 0 : 1;
+    }
+    if ((action != "say" || text.empty()) && action != "stop")
+    {
+        usage();
+        return 2;
+    }
+    if (!open || !h4ck::tellVoice(action == "stop" ? h4ck::kStopVoice : text))
+    {
+        std::printf("{\"ok\":false,\"error\":\"the Voice window is closed or still loading: h4ck window show Voice\"}\n");
+        return 1;
+    }
+    std::printf("{\"ok\":true}\n");
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 3 && !(argc == 3 && std::strcmp(argv[1], "session") == 0 && std::strcmp(argv[2], "selected") == 0) &&
@@ -599,6 +635,10 @@ int main(int argc, char** argv)
         const int millis = argc >= 4 ? std::atoi(argv[3]) : 15000;
         const int quiet = argc >= 5 ? std::atoi(argv[4]) : 1500;
         return waitBrowser(millis, quiet);
+    }
+    if (std::strcmp(argv[1], "voice") == 0)
+    {
+        return voice(argv[2], argc >= 4 ? argv[3] : "");
     }
     const std::string body = request(argc, argv);
     if (body.empty())

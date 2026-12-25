@@ -43,6 +43,12 @@ namespace
 constexpr uint32_t kMagenta = 0xFFFF00FFu;
 constexpr uint32_t kModelGrey = 0xFF8A8A8Au;
 constexpr float kModelSize = 14.f;
+// A row is one button, 24px tall like the ones in USD Composer, holding its icon and path.
+constexpr float kRowSize = 24.f;
+// Unselected rows have the colour of an unselected shell tab. The selected row is brighter,
+// but stays below the window's #454545 so its box still shows.
+constexpr uint32_t kRowBox = 0xFF313131u;
+constexpr uint32_t kRowBoxSelected = 0xFF3C3C3Cu;
 
 std::string homeDirectory()
 {
@@ -79,10 +85,42 @@ std::string repoRoot()
     }
 }
 
-std::string modelIconPath()
+// The row icon follows what runs in the shell.
+enum class RowIcon
+{
+    Shell,
+    Opencode,
+    Grok,
+    Claude,
+    Model,
+};
+
+std::string rowIconPath(RowIcon icon)
 {
     const std::string root = repoRoot();
-    return root.empty() ? std::string() : root + "/ico/model.svg";
+    if (root.empty())
+    {
+        return {};
+    }
+    const char* file = "model";
+    switch (icon)
+    {
+    case RowIcon::Shell:
+        file = "shell";
+        break;
+    case RowIcon::Opencode:
+        file = "opencode";
+        break;
+    case RowIcon::Grok:
+        file = "grok";
+        break;
+    case RowIcon::Claude:
+        file = "claude";
+        break;
+    case RowIcon::Model:
+        break;
+    }
+    return root + "/ico/" + file + ".svg";
 }
 constexpr uint32_t kCyan = 0xFFFFFF00u;
 constexpr uint32_t kWhite = 0xFFFFFFFFu;
@@ -170,15 +208,6 @@ bool readProcStat(int pid, int& pgrp, int& tpgid, unsigned long& ticks)
     }
     ticks = utime + stime;
     return true;
-}
-
-uint32_t dimColor(uint32_t color)
-{
-    const uint32_t alpha = color & 0xFF000000u;
-    const uint32_t blue = ((color >> 16) & 0xFFu) / 3u;
-    const uint32_t green = ((color >> 8) & 0xFFu) / 3u;
-    const uint32_t red = (color & 0xFFu) / 3u;
-    return alpha | (blue << 16) | (green << 8) | red;
 }
 
 class TerminalExtension : public omni::ext::IExt
@@ -571,30 +600,24 @@ private:
         return style;
     }
 
-    void paintTile(const std::shared_ptr<omni::ui::Button>& tile, uint32_t color)
+    // The default button style without its margin, so the box fills the row.
+    static void paintBox(const std::shared_ptr<omni::ui::Button>& box, bool selected)
     {
-        if (!tile)
-        {
-            return;
-        }
-        auto block = [color](const char* scope) {
-            return omni::ui::StyleContainer{ scope,
-                                             omni::ui::StyleColorProperty::eBackgroundColor, color,
-                                             omni::ui::StyleColorProperty::eBackgroundSelectedColor, color,
-                                             omni::ui::StyleColorProperty::eBorderColor, color,
-                                             omni::ui::StyleFloatProperty::eBorderWidth, 0.f,
-                                             omni::ui::StyleFloatProperty::eBorderRadius, 0.f,
-                                             omni::ui::StyleFloatProperty::eMargin, 0.f,
-                                             omni::ui::StyleFloatProperty::ePadding, 0.f,
-                                             omni::ui::StyleColorProperty::eColor, 0u };
+        auto plain = [selected](const char* scope) {
+            omni::ui::StyleContainer style{ scope,
+                                            omni::ui::StyleFloatProperty::eMargin, 0.f,
+                                            omni::ui::StyleFloatProperty::ePadding, 4.f };
+            style.merge(omni::ui::StyleContainer{ scope, omni::ui::StyleColorProperty::eBackgroundColor,
+                                                  selected ? kRowBoxSelected : kRowBox });
+            return style;
         };
-        omni::ui::StyleContainer style = block("Button");
-        style.merge(block("Button:hovered"));
-        style.merge(block("Button:pressed"));
-        tile->setStyle(style);
+        omni::ui::StyleContainer style = plain("Button");
+        style.merge(plain("Button:hovered"));
+        style.merge(plain("Button:pressed"));
+        box->setStyle(style);
     }
 
-    bool sessionRun(int session, bool& ai, bool& busy, int& aiPid)
+    bool sessionRun(int session, bool& ai, bool& busy, int& aiPid, std::string& agent, bool& program)
     {
         ai = false;
         busy = false;
@@ -612,8 +635,9 @@ private:
         {
             return false;
         }
-        (void)shellPgrp;
         (void)shellTicks;
+        // The terminal's foreground group leaves the shell while a program runs.
+        program = shellGroup > 0 && shellGroup != shellPgrp;
         std::vector<int> tree;
         collectProcesses(pid, tree, 0);
         std::vector<int> roots;
@@ -649,9 +673,14 @@ private:
                 aiPid = root;
             }
         }
+        // The foreground CLI names the icon; a background one does when none is in front.
+        if (ai)
+        {
+            agent = agentName(aiPid > 1 ? aiPid : roots.front());
+        }
         Watch& watch = m_watch[session];
         const auto now = std::chrono::steady_clock::now();
-        if (watch.seen && ai && watch.clock != clock)
+        if (watch.seen && watch.clock != clock)
         {
             const int ageMs = m_harness->sessionInputAgeMs(session);
             const bool fromUserInput = ageMs >= 0 && ageMs <= 700;
@@ -662,21 +691,18 @@ private:
         }
         watch.clock = clock;
         watch.seen = true;
-        busy = ai && now < watch.busyUntil;
+        busy = now < watch.busyUntil;
         return true;
     }
 
-    static uint32_t modelTint(bool ai, bool busy, int64_t millis)
+    // Row icons are white, and blink cyan while the shell or its CLI is working.
+    static uint32_t modelTint(bool busy, int64_t millis)
     {
-        if (!ai)
+        if (!busy)
         {
-            return kModelGrey;
+            return kWhite;
         }
-        if (busy)
-        {
-            return (millis / 450) % 2 == 0 ? kCyan : kModelGrey;
-        }
-        return kWhite;
+        return (millis / 450) % 2 == 0 ? kCyan : kModelGrey;
     }
 
     static void paintModel(const std::shared_ptr<omni::ui::Image>& image, uint32_t color)
@@ -700,40 +726,46 @@ private:
         const auto millis = std::chrono::duration_cast<std::chrono::milliseconds>(
                                 std::chrono::steady_clock::now().time_since_epoch())
                                 .count();
-        const int phase = static_cast<int>((millis / 140) % 4);
         for (Mark& mark : m_marks)
         {
             bool ai = false;
             bool busy = false;
             int aiPid = -1;
-            sessionRun(mark.session, ai, busy, aiPid);
+            std::string agent;
+            bool program = false;
+            sessionRun(mark.session, ai, busy, aiPid, agent, program);
             if (mark.session == front && aiPid > 1)
             {
                 rememberAgent(aiPid);
             }
-            const uint32_t tint = modelTint(ai, busy, millis);
+            // `agent` is reported as grok; Cursor's own binary as cursor-agent.
+            const RowIcon icon = !ai                                        ? (program ? RowIcon::Model : RowIcon::Shell)
+                                 : agent == "opencode"                      ? RowIcon::Opencode
+                                 : agent == "grok" || agent == "cursor-agent" ? RowIcon::Grok
+                                 : agent == "claude"                        ? RowIcon::Claude
+                                                                            : RowIcon::Model;
+            if (mark.model && mark.icon != icon)
+            {
+                mark.icon = icon;
+                mark.model->setSourceUrl(rowIconPath(icon));
+            }
+            const uint32_t tint = modelTint(busy, millis);
             if (mark.model && mark.modelColor != tint)
             {
                 mark.modelColor = tint;
                 paintModel(mark.model, tint);
             }
-            const uint32_t color = mark.session == front ? kMagenta : ai ? kCyan : kWhite;
             const uint32_t textColor = mark.session == front ? kMagenta : 0xFFE0E0E0u;
             if (mark.caption && mark.captionColor != textColor)
             {
                 mark.captionColor = textColor;
                 mark.caption->setStyle(captionStyle(textColor));
             }
-            const uint32_t dim = dimColor(color);
-            for (int i = 0; i < 4; ++i)
+            const bool selected = mark.session == front;
+            if (mark.back && mark.selected != selected)
             {
-                const uint32_t tile = busy && i != phase ? dim : color;
-                if (mark.shown[i] == tile)
-                {
-                    continue;
-                }
-                mark.shown[i] = tile;
-                paintTile(mark.tile[i], tile);
+                mark.selected = selected;
+                paintBox(mark.back, selected);
             }
         }
     }
@@ -742,7 +774,8 @@ private:
     {
         m_marks.clear();
         auto column = omni::ui::VStack::create();
-        column->setSpacing(1.f);
+        // The same gap as between two shell tabs.
+        column->setSpacing(4.f);
         omni::ui::ContainerStack::instance().push(column);
         auto add = omni::ui::Button::create("+");
         add->setWidth(omni::ui::Pixel(28.f));
@@ -758,99 +791,71 @@ private:
             }
             m_harness->spawn(nullptr);
         });
-        omni::ui::StyleContainer rowStyle = folderStyle("Button", 0u);
-        rowStyle.merge(folderStyle("Button:hovered", 0u));
-        rowStyle.merge(folderStyle("Button:pressed", 0u));
-        rowStyle.merge(folderStyle("Button.Label", 0u));
-        rowStyle.merge(folderStyle("Button.Label:hovered", 0u));
-        rowStyle.merge(folderStyle("Button.Label:pressed", 0u));
         const int front = m_harness == nullptr ? -1 : m_harness->selectedSession();
         for (const auto& row : terminals())
         {
             const int id = row.first;
             const std::string title = row.second;
-            auto line = omni::ui::HStack::create();
-            line->setWidth(omni::ui::Fraction(1.f));
-            line->setHeight(omni::ui::Pixel(kModelSize));
-            line->setSpacing(1.f);
-            {
-                omni::ui::ContainerScope<void> lineScope(line);
-                auto icon = omni::ui::VStack::create();
-                icon->setWidth(omni::ui::Pixel(11.f));
-                icon->setHeight(omni::ui::Pixel(11.f));
-                icon->setSpacing(1.f);
-                Mark mark;
-                mark.session = id;
+            Mark mark;
+            mark.session = id;
+            auto choose = [this, id]() {
+                if (m_harness == nullptr)
                 {
-                    omni::ui::ContainerScope<void> iconScope(icon);
-                    for (int gridRow = 0; gridRow < 2; ++gridRow)
-                    {
-                        auto cells = omni::ui::HStack::create();
-                        cells->setSpacing(1.f);
-                        cells->setHeight(omni::ui::Pixel(5.f));
-                        omni::ui::ContainerScope<void> cellScope(cells);
-                        for (int gridCol = 0; gridCol < 2; ++gridCol)
-                        {
-                            auto tile = omni::ui::Button::create("");
-                            tile->setWidth(omni::ui::Pixel(5.f));
-                            tile->setHeight(omni::ui::Pixel(5.f));
-                            const int index = gridRow == 0 ? gridCol : (gridCol == 0 ? 3 : 2);
-                            mark.tile[index] = tile;
-                        }
-                    }
+                    return;
                 }
-                const std::string modelIcon = modelIconPath();
+                m_harness->selectSession(id);
+                auto* settings = carb::getCachedInterface<carb::settings::ISettings>();
+                if (settings != nullptr)
+                {
+                    settings->setInt("/exts/h4ck/terminals/show", id);
+                }
+            };
+            auto press = [choose](float, float, int32_t, carb::input::KeyboardModifierFlags) { choose(); };
+            auto box = omni::ui::ZStack::create();
+            box->setWidth(omni::ui::Fraction(1.f));
+            box->setHeight(omni::ui::Pixel(kRowSize));
+            box->setSendMouseEventsToBack(false);
+            {
+                omni::ui::ContainerScope<void> boxScope(box);
+                // A button paints around its label. With an empty one it is only a thin bar.
+                auto back = omni::ui::Button::create(" ");
+                back->setClickedFn(choose);
+                back->setWidth(omni::ui::Fraction(1.f));
+                back->setHeight(omni::ui::Pixel(kRowSize));
+                back->setOpaqueForMouseEvents(true);
+                back->setMousePressedFn(press);
+                mark.back = back;
+                mark.selected = id == front;
+                paintBox(back, mark.selected);
+                auto line = omni::ui::HStack::create();
+                line->setHeight(omni::ui::Pixel(kRowSize));
+                omni::ui::ContainerScope<void> lineScope(line);
+                auto inset = omni::ui::Spacer::create();
+                inset->setWidth(omni::ui::Pixel(7.f));
+                const std::string modelIcon = rowIconPath(RowIcon::Shell);
                 auto model = modelIcon.empty() ? omni::ui::Image::create("")
                                                : omni::ui::Image::create(modelIcon.c_str());
                 model->setWidth(omni::ui::Pixel(kModelSize));
-                model->setHeight(omni::ui::Pixel(kModelSize));
+                model->setHeight(omni::ui::Pixel(kRowSize));
                 model->setFillPolicy(omni::ui::Image::FillPolicy::ePreserveAspectFit);
                 model->setAlignment(omni::ui::Alignment::eLeftCenter);
+                model->setMousePressedFn(press);
                 mark.model = model;
-                paintModel(model, kModelGrey);
+                paintModel(model, kWhite);
                 auto gap = omni::ui::Spacer::create();
-                gap->setWidth(omni::ui::Pixel(4.f));
-                gap->setHeight(omni::ui::Pixel(kModelSize));
-                auto box = omni::ui::ZStack::create();
-                box->setWidth(omni::ui::Fraction(1.f));
-                box->setHeight(omni::ui::Pixel(kModelSize));
-                box->setSendMouseEventsToBack(false);
-                auto choose = [this, id]() {
-                    if (m_harness == nullptr)
-                    {
-                        return;
-                    }
-                    m_harness->selectSession(id);
-                    auto* settings = carb::getCachedInterface<carb::settings::ISettings>();
-                    if (settings != nullptr)
-                    {
-                        settings->setInt("/exts/h4ck/terminals/show", id);
-                    }
-                };
-                auto press = [choose](float, float, int32_t, carb::input::KeyboardModifierFlags) { choose(); };
-                box->setMousePressedFn(press);
-                {
-                    omni::ui::ContainerScope<void> boxScope(box);
-                    auto item = omni::ui::Button::create("");
-                    item->setStyle(rowStyle);
-                    item->setWidth(omni::ui::Fraction(1.f));
-                    item->setHeight(omni::ui::Pixel(kModelSize));
-                    item->setOpaqueForMouseEvents(true);
-                    item->setClickedFn(choose);
-                    item->setMousePressedFn(press);
-                    const uint32_t textColor = id == front ? kMagenta : 0xFFE0E0E0u;
-                    auto caption = omni::ui::Label::create(title);
-                    caption->setStyle(captionStyle(textColor));
-                    caption->setAlignment(omni::ui::Alignment::eLeftCenter);
-                    caption->setWidth(omni::ui::Fraction(1.f));
-                    caption->setHeight(omni::ui::Pixel(kModelSize));
-                    caption->setOpaqueForMouseEvents(true);
-                    caption->setMousePressedFn(press);
-                    mark.caption = caption;
-                    mark.captionColor = textColor;
-                }
-                m_marks.push_back(std::move(mark));
+                gap->setWidth(omni::ui::Pixel(7.f));
+                const uint32_t textColor = id == front ? kMagenta : 0xFFE0E0E0u;
+                auto caption = omni::ui::Label::create(title);
+                caption->setStyle(captionStyle(textColor));
+                caption->setAlignment(omni::ui::Alignment::eLeftCenter);
+                caption->setWidth(omni::ui::Fraction(1.f));
+                caption->setHeight(omni::ui::Pixel(kRowSize));
+                caption->setOpaqueForMouseEvents(true);
+                caption->setMousePressedFn(press);
+                mark.caption = caption;
+                mark.captionColor = textColor;
             }
+            m_marks.push_back(std::move(mark));
         }
         auto rest = omni::ui::Spacer::create();
         rest->setHeight(omni::ui::Fraction(1.f));
@@ -861,12 +866,13 @@ private:
     struct Mark
     {
         int session = -1;
-        std::shared_ptr<omni::ui::Button> tile[4];
+        std::shared_ptr<omni::ui::Button> back;
+        bool selected = false;
         std::shared_ptr<omni::ui::Image> model;
+        RowIcon icon = RowIcon::Shell;
+        uint32_t modelColor = 0;
         std::shared_ptr<omni::ui::Label> caption;
         uint32_t captionColor = 0;
-        uint32_t modelColor = 0;
-        uint32_t shown[4] = {0, 0, 0, 0};
     };
 
     struct Watch

@@ -507,7 +507,9 @@ void run(Harness& state, Cmd& cmd)
             touchInput(*session);
             session->rows = cmd.a;
             session->cols = cmd.b;
+            session->resizing = true;
             vterm_set_size(session->vt, session->rows, session->cols);
+            session->resizing = false;
             session->resizeQuietUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(800);
             noteVisibleOutput(*session);
             session->dirty.assign(static_cast<size_t>(session->rows), 1);
@@ -808,6 +810,66 @@ void run(Harness& state, Cmd& cmd)
                 {
                     dst[x] = blankCell();
                 }
+            }
+            cmd.ok = true;
+            break;
+        }
+        case Op::ViewState:
+        {
+            Session* session = findSession(state, cmd.session);
+            if (session == nullptr)
+            {
+                break;
+            }
+            cmd.line0 = session->scrollbackDropped;
+            cmd.a = session->altScreen ? 1 : 0;
+            cmd.result = static_cast<int>(session->scrollback.size());
+            cmd.ok = true;
+            break;
+        }
+        case Op::Selection:
+        {
+            Session* session = findSession(state, cmd.session);
+            if (session == nullptr)
+            {
+                break;
+            }
+            const std::string text = selectionText(*session, cmd.line0, cmd.a, cmd.line1, cmd.b);
+            copyOut(cmd.out, cmd.outCap, text);
+            cmd.result = static_cast<int>(text.size());
+            cmd.ok = true;
+            break;
+        }
+        case Op::InputMark:
+        {
+            Session* session = findSession(state, cmd.session);
+            if (session == nullptr)
+            {
+                break;
+            }
+            int toStart = 0;
+            int length = 0;
+            cmd.result = inputMark(*session, cmd.line0, cmd.a, cmd.line1, cmd.b, cmd.codepoint != 0, toStart, length) ? 1 : 0;
+            cmd.outCap = toStart;
+            cmd.out2Cap = length;
+            cmd.ok = true;
+            break;
+        }
+        case Op::Paste:
+        {
+            Session* session = findSession(state, cmd.session);
+            if (session == nullptr || !session->alive || session->vt == nullptr)
+            {
+                break;
+            }
+            touchInput(*session);
+            const std::string bytes = pasteBytes(cmd.text);
+            if (!bytes.empty())
+            {
+                vterm_keyboard_start_paste(session->vt);
+                session->writeQueue.insert(session->writeQueue.end(), bytes.begin(), bytes.end());
+                vterm_keyboard_end_paste(session->vt);
+                flushWrites(state, *session);
             }
             cmd.ok = true;
             break;

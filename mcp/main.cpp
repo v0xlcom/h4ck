@@ -336,6 +336,7 @@ const std::vector<Tool>& tools()
 {
     static const std::vector<Tool> list = {
         { "app_status", "app status", "Whether h4ck is running. Most other tools need it running", {} },
+        { "app_notes", "", "Know-how about h4ck: voice output, voice input, shells, extensions, and what to check when something fails. Read it before fixing or changing h4ck", {} },
         { "app_start", "app start", "Start the h4ck GUI on the user's desktop, with its log terminal, and wait for it", {} },
         { "app_quit", "app quit", "Quit h4ck. This ends every shell in it", {} },
         { "app_reload", "app reload", "Restart h4ck, as the console's Reload button does. Running programs in shells end; AI CLIs are resumed", {} },
@@ -384,6 +385,12 @@ const std::vector<Tool>& tools()
         { "window_show", "window show", "Show a window, such as Terminal, Browser or Console", { kTitle } },
         { "window_hide", "window hide", "Hide a window; a hidden shell keeps running", { kTitle } },
         { "window_focus", "window focus", "Show a window and bring it to the front", { kTitle } },
+        { "voice_status", "voice status", "Whether voice output is on. window_show with title Voice turns it on, window_hide turns it off", {} },
+        { "voice_say", "voice say", "Speak a text now, in English, up to 2000 characters. Only when the user asks for it: the summary line of each answer is spoken without it. Silent while a program records from the microphone",
+          { { "text", "string", true, "", "Text, in plain spoken words" } } },
+        { "voice_read", "voice read", "Read the whole last answer of an AI CLI aloud. Only when the user asks for it",
+          { { "session", "string", false, "", "Shell id. Empty: the newest answer of all shells" } } },
+        { "voice_stop", "voice stop", "Stop the sentence being spoken", {} },
         { "browser_open", "browser open", "Show the Browser window and open a URL in the tab in front. Returns before the page has loaded: call browser_wait next. Starting the browser takes a few seconds longer, until its window is drawn",
           { { "url", "string", false, "", "URL" }, { "new_tab", "boolean", false, "false", "Open a new tab instead" } } },
         { "browser_status", "browser status", "Browser display, process ids and size", {} },
@@ -545,6 +552,12 @@ std::string imageBlock(const std::string& reply)
 
 std::string callTool(const std::string& name, const Json* arguments)
 {
+    if (name == "app_notes")
+    {
+        std::ifstream file(exeDir() + "/../../../mcp/NOTES.md");
+        const std::string notes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        return notes.empty() ? error("mcp/NOTES.md is missing") : notes;
+    }
     for (const Tool& tool : tools())
     {
         if (name != tool.name)
@@ -624,7 +637,7 @@ void handle(const std::string& message)
         const Json* name = params != nullptr ? params->find("name") : nullptr;
         const std::string tool = name != nullptr ? name->text : "";
         const std::string text = callTool(tool, params != nullptr ? params->find("arguments") : nullptr);
-        const bool failed = text.rfind("{\"ok\":true", 0) != 0;
+        const bool failed = text.rfind("{\"ok\":true", 0) != 0 && text.rfind("# ", 0) != 0;
         const bool shows = !failed && (tool == "browser_screenshot" || tool == "browser_wait");
         respond(id, "\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"" + jsonEscape(text) + "\"}" +
                         (shows ? imageBlock(text) : std::string()) + "],\"isError\":" +

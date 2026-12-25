@@ -50,3 +50,9 @@ QWEN.md
 
 # Keep NVIDIA Omniverse product terms out of the public app tree if local-only notes appear
 .omniverse_eula_accepted.txt
+
+# Voice engine: fetched and built by voice/build.sh
+voice/build/
+voice/kokoro.cpp/
+voice/models/
+!/voice/README.md

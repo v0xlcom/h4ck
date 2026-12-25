@@ -10,16 +10,6 @@
 
 #include <omni/kit/IApp.h>
 #include <omni/kit/IAppWindow.h>
-#include <omni/ui/Button.h>
-#include <omni/ui/HStack.h>
-#include <omni/ui/Label.h>
-#include <omni/ui/Menu.h>
-#include <omni/ui/MenuBar.h>
-#include <omni/ui/MenuDelegate.h>
-#include <omni/ui/MenuItem.h>
-#include <omni/ui/Spacer.h>
-#include <omni/ui/StyleContainer.h>
-#include <omni/ui/VStack.h>
 #include <omni/ui/Window.h>
 #include <omni/ui/Workspace.h>
 
@@ -37,19 +27,15 @@ extern char** environ;
 namespace
 {
 
-std::shared_ptr<omni::ui::Window> g_menuWindow;
 carb::eventdispatcher::ObserverGuard g_layoutTick;
 bool g_layoutDone = false;
 bool g_consoleDocked = false;
 bool g_reloading = false;
 bool g_titleSet = false;
 int g_layoutReady = 0;
-int g_menuPhase = 0;
-int g_menuDocks = 0;
 int g_consoleTries = 0;
 int g_consoleFrame = 0;
 bool g_consoleWasVisible = false;
-bool g_menuLogged = false;
 
 bool testRun()
 {
@@ -65,7 +51,7 @@ std::shared_ptr<omni::ui::Window> asWindow(const std::shared_ptr<omni::ui::Windo
 bool reservedWindow(const std::string& title)
 {
     return title.empty() || title == "DockSpace" || title == "Terminal" || title == "Console" || title == "Browser" ||
-           title == "h4ck" || title.rfind("Debug", 0) == 0;
+           title.rfind("Debug", 0) == 0;
 }
 
 std::shared_ptr<omni::ui::WindowHandle> findShellWindow()
@@ -224,28 +210,6 @@ void reloadApp()
     }
 }
 
-void buildMenuBar()
-{
-    using omni::ui::Window;
-    g_menuWindow = Window::create("h4ck");
-    const Window::Flags flags = Window::kWindowFlagNoTitleBar | Window::kWindowFlagNoResize | Window::kWindowFlagNoMove |
-                                Window::kWindowFlagNoScrollbar | Window::kWindowFlagNoCollapse | Window::kWindowFlagNoClose |
-                                Window::kWindowFlagNoSavedSettings | Window::kWindowFlagNoFocusOnAppearing |
-                                Window::kWindowFlagMenuBar;
-    g_menuWindow->setFlags(flags);
-    g_menuWindow->setNoTabBar(true);
-    g_menuWindow->setPaddingX(0.f);
-    g_menuWindow->setPaddingY(0.f);
-    g_menuWindow->setHeight(1.f);
-    auto bar = g_menuWindow->getMenuBar();
-    if (!bar)
-    {
-        CARB_LOG_WARN("h4ck menu: menu bar is missing");
-        return;
-    }
-    bar->setVisible(true);
-}
-
 void dockDefault()
 {
     auto dock = omni::ui::Workspace::getWindow("DockSpace");
@@ -277,142 +241,6 @@ void dockDefault()
     {
         terminal->dockIn(dock, omni::ui::WindowHandle::DockPosition::eSame, 0.5f);
     }
-}
-
-bool spansApp(uint32_t id)
-{
-    const float width = omni::ui::Workspace::getDockIdWidth(id);
-    const float mainWidth = omni::ui::Workspace::getMainWindowWidth();
-    if (width < 1.f || mainWidth < 1.f)
-    {
-        return false;
-    }
-    return width + 8.f >= mainWidth;
-}
-
-void hideMenuChrome()
-{
-    if (!g_menuWindow)
-    {
-        return;
-    }
-    g_menuWindow->setDockTabBarVisible(false);
-    g_menuWindow->setDockTabBarEnabled(false);
-    g_menuWindow->setNoTabBar(true);
-}
-
-bool menuNodeAlone(uint32_t id)
-{
-    for (const auto& handle : omni::ui::Workspace::getWindows())
-    {
-        if (!handle || !handle->isDocked() || handle->getDockId() != id)
-        {
-            continue;
-        }
-        const std::string title = handle->getTitle();
-        if (title.empty() || title == "h4ck" || title == "DockSpace")
-        {
-            continue;
-        }
-        return false;
-    }
-    return true;
-}
-
-// A real top bar is its own short dock strip across the app, not a tab in a content pane.
-bool menuIsStrip()
-{
-    if (!g_menuWindow || !g_menuWindow->isDocked())
-    {
-        return false;
-    }
-    const uint32_t id = g_menuWindow->getDockId();
-    if (id == 0 || omni::ui::Workspace::getDockPosition(id) != omni::ui::WindowHandle::DockPosition::eTop)
-    {
-        return false;
-    }
-    const float height = omni::ui::Workspace::getDockIdHeight(id);
-    if (height < 1.f || height > 80.f || !spansApp(id) || !menuNodeAlone(id))
-    {
-        return false;
-    }
-    return true;
-}
-
-void logMenuOnce()
-{
-    if (g_menuLogged || !g_menuWindow)
-    {
-        return;
-    }
-    const uint32_t id = g_menuWindow->getDockId();
-    CARB_LOG_INFO("h4ck menu: top strip %.0fx%.0f of %.0f", omni::ui::Workspace::getDockIdWidth(id),
-                  omni::ui::Workspace::getDockIdHeight(id), omni::ui::Workspace::getMainWindowWidth());
-    g_menuLogged = true;
-}
-
-// Content windows join whichever node DockSpace reports, which is the menu's node.
-// Split the menu out of that full-width node so later side-by-side docks stay underneath it.
-void peelMenu()
-{
-    if (g_menuPhase == 1 || g_menuPhase == 4)
-    {
-        const int phase = g_menuPhase;
-        g_menuPhase = 0;
-        if (phase == 1)
-        {
-            return;
-        }
-    }
-    if (g_menuDocks >= 6 || !g_menuWindow)
-    {
-        return;
-    }
-    auto spaces = omni::ui::Workspace::getWindow("Terminal");
-    if (!spaces || !spaces->isDocked())
-    {
-        return;
-    }
-    if (!spansApp(spaces->getDockId()))
-    {
-        auto shell = findShellWindow();
-        if (shell && shell->isDocked())
-        {
-            shell->undock();
-        }
-        return;
-    }
-    if (!g_menuWindow->isDocked())
-    {
-        g_menuWindow->setPositionX(0.f);
-        g_menuWindow->setPositionY(0.f);
-        const float main = omni::ui::Workspace::getMainWindowWidth();
-        if (main > 1.f)
-        {
-            g_menuWindow->setWidth(main);
-        }
-        g_menuWindow->setHeight(32.f);
-    }
-    if (g_menuWindow->isDocked() && g_menuWindow->getDockId() == spaces->getDockId())
-    {
-        g_menuWindow->undock();
-        g_menuPhase = 4;
-        return;
-    }
-    const float height = omni::ui::Workspace::getDockIdHeight(spaces->getDockId());
-    float ratio = height > 32.f ? 32.f / height : 0.08f;
-    if (ratio < 0.02f)
-    {
-        ratio = 0.02f;
-    }
-    if (ratio > 0.25f)
-    {
-        ratio = 0.25f;
-    }
-    g_menuWindow->dockIn(spaces, omni::ui::WindowHandle::DockPosition::eTop, ratio);
-    hideMenuChrome();
-    ++g_menuDocks;
-    g_menuPhase = 1;
 }
 
 bool consoleSpansBottom()
@@ -492,10 +320,6 @@ void tickLayout()
 {
     setAppTitle();
     pollMenuCommands();
-    if (!g_menuWindow)
-    {
-        buildMenuBar();
-    }
     if (restoringSavedLayout())
     {
         return;
@@ -522,16 +346,7 @@ void tickLayout()
         return;
     }
     dockConsole();
-    if (menuIsStrip())
-    {
-        hideMenuChrome();
-        logMenuOnce();
-        autosaveShells();
-    }
-    else
-    {
-        peelMenu();
-    }
+    autosaveShells();
 }
 
 } // namespace
@@ -553,11 +368,6 @@ void installAppMenu(IHarness* harness)
 void removeAppMenu()
 {
     g_layoutTick.reset();
-    if (g_menuWindow)
-    {
-        g_menuWindow->destroy();
-        g_menuWindow.reset();
-    }
 }
 
 } // namespace h4ck

@@ -1,4 +1,4 @@
-"""Move the Kit menu bar onto the h4ck top bar and mark windows with squares."""
+"""Window and Layout menus on Kit's main menu bar, with windows marked by squares."""
 
 from __future__ import annotations
 
@@ -17,17 +17,8 @@ from omni.kit.quicklayout import QuickLayout
 from .square_menu import SquareMenuDelegate
 
 _REGISTERED = False
-_HIDE_SUB = None
-
-
-def _main_bar():
-    try:
-        from omni.kit.mainwindow import get_main_window
-
-        window = get_main_window()
-        return window.get_main_menu_bar() if window is not None else None
-    except Exception:  # noqa: BLE001
-        return None
+# Layouts saved while the top bar was a docked window of this name still hold a slot for it.
+_OLD_BAR = "h4ck"
 
 
 def _creator():
@@ -113,6 +104,26 @@ def _repair(data: list) -> None:
                 child["width"], child["height"] = front["width"], front["height"]
 
 
+def _drop_old_bar(data: list) -> None:
+    """Remove the old top bar's slot, giving its space back to the windows below."""
+
+    def is_bar(node):
+        return [child.get("title") for child in node.get("children", [])] == [_OLD_BAR]
+
+    def walk(node):
+        children = node.get("children", [])
+        for index, child in enumerate(children):
+            if len(children) == 2 and is_bar(child):
+                node["children"] = children[1 - index].get("children", [])
+                walk(node)
+                return
+        for child in children:
+            walk(child)
+
+    walk(data[0])
+    data[1:] = [entry for entry in data[1:] if entry.get("title") != _OLD_BAR]
+
+
 async def _wait_for_shells(minimum: int = 180, stable: int = 60, limit: int = 900) -> None:
     """h4ck.terminal restores the shells well after startup. Wait until their number stops changing."""
     count, since = -1, 0
@@ -136,6 +147,7 @@ async def load_quick_layout() -> None:
         with open(quick_layout_path(), encoding="utf-8") as handle:
             data = json.load(handle)
         _repair(data)
+        _drop_old_bar(data)
         # A shell's number restarts from 1 on each launch, so match shells by their order, not their title.
         saved = _shell_titles(entry["title"] for entry in _entries(data))
         live = _shell_titles(w.title for w in ui.Workspace.get_windows())
@@ -173,6 +185,7 @@ def _register_h4ck_items() -> None:
         [
             MenuItemDescription(name="Terminal", ticked=True, ticked_fn=lambda: _window_visible("Terminal"), onclick_fn=lambda: _toggle_window("Terminal")),
             MenuItemDescription(name="Browser", ticked=True, ticked_fn=lambda: _window_visible("Browser"), onclick_fn=lambda: _toggle_window("Browser")),
+            MenuItemDescription(name="Voice", ticked=True, ticked_fn=lambda: _window_visible("Voice"), onclick_fn=lambda: _toggle_window("Voice")),
         ],
         "Window",
         delegate=squares,
@@ -196,12 +209,6 @@ def _drop_native_layout_menu() -> bool:
             menu_utils.rebuild_menus()
             return True
     return False
-
-
-def _hide_lower_bar() -> None:
-    bar = _main_bar()
-    if bar is not None and bar.visible:
-        bar.visible = False
 
 
 async def hold_console_bottom(attempts: int = 180) -> None:
@@ -238,34 +245,15 @@ async def hold_console_bottom(attempts: int = 180) -> None:
 
 
 async def attach_top_bar(attempts: int = 180) -> None:
+    """The main menu bar has a fixed height, and nothing can be resized or docked there."""
     _register_h4ck_items()
-    dropped = False
     for _ in range(attempts):
-        dropped = dropped or _drop_native_layout_menu()
-        _hide_lower_bar()
-        h4ck = ui.Workspace.get_window("h4ck")
+        dropped = _drop_native_layout_menu()
         creator = _creator()
-        menu_bar = getattr(h4ck, "menu_bar", None) if h4ck is not None else None
-        if creator is not None and menu_bar is not None:
-            moved = creator._menu_bar is not menu_bar
-            plain = not isinstance(getattr(creator, "_icon_delegate", None), SquareMenuDelegate)
-            padding = getattr(creator, "_right_padding", None)
-            if padding not in (None, 0, 0.0):
-                creator.set_right_padding(0)
-            if moved or plain or padding not in (None, 0, 0.0):
-                creator._menu_bar = menu_bar
-                creator._icon_delegate = SquareMenuDelegate()
-                creator.rebuild_menus()
-            if dropped and creator._menu_bar is menu_bar and creator._main_menus:
-                global _HIDE_SUB
-                if _HIDE_SUB is None:
-                    _HIDE_SUB = (
-                        omni.kit.app.get_app()
-                        .get_update_event_stream()
-                        .create_subscription_to_pop(lambda *_: _hide_lower_bar(), name="h4ck.console.hide_lower_bar")
-                    )
-                _hide_lower_bar()
-                return
-        h4ck = menu_bar = None
+        if dropped and creator is not None:
+            creator._icon_delegate = SquareMenuDelegate()
+            creator.rebuild_menus()
+            return
+        creator = None
         await omni.kit.app.get_app().next_update_async()
-    carb.log_warn("[h4ck.console] top bar did not take the Kit menus")
+    carb.log_warn("[h4ck.console] Kit's Window > Layout menu was not replaced")
