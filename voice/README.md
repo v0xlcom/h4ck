@@ -31,12 +31,12 @@ OpenCode V2 gets a plugin, `opencode-voice.js`. Its background service serves al
 - Grok ignores what a hook says before the answer, so it is asked for the line afterwards. This costs one more short reply.
 - Both do nothing outside h4ck shells (`H4CK_SESSION`). While the window is closed, only the chat-only rule is passed on.
 - `h4ck-voice` holds the model and plays the sound. The window starts it; it ends when its stdin closes, so also when h4ck crashes. A new sentence replaces the one being spoken.
-- While t4lk listens, the voice waits until the user has been quiet for 1.5 s. t4lk ignores its microphone while the voice speaks, so nothing of it is written down. Pressing the talk button ends the voice.
+- While a dictation program that reports quiet time is listening, the voice waits until the user has been quiet for 1.5 s. That program ignores its microphone while the voice speaks, so nothing of it is written down. Pressing the talk button ends the voice.
 - While any other program records from a microphone, such as a call, the voice stops and stays silent.
 
 Runs offline: only `build.sh` uses the internet. The text is spoken, shown in the window and not saved. The socket `$XDG_RUNTIME_DIR/h4ck-voice.sock` accepts only your user.
 
-## Measured on the RTX 2060
+## Measured on an NVIDIA GPU
 
 | Sentence | GPU | CPU, 8 threads |
 | --- | --- | --- |

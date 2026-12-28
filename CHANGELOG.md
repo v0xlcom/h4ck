@@ -1,13 +1,13 @@
 # Changelog
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project uses [Semantic Versioning](https://semver.org/) for the h4ck application (`h4ck.app` and its extensions). The Omniverse Kit SDK revision remains documented separately in `VERSION.md`.
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project uses [Semantic Versioning](https://semver.org/) for the h4ck application (`h4ck.app` and its extensions).
 
 ## [0.3.0] - 2026-12-28
 
 ### Changed
 
 - `browser open` loads the URL in the tab in front. A new tab is opt-in (`new_tab`).
-- Layout now uses Kit's `omni.kit.quicklayout`. Quick Layout is saved to `~/.local/share/h4ck/quicklayout.json` only by Layout → Save as Default, and applied once after the shells are restored. Shutdown no longer writes it.
+- Layout now uses Kit's `omni.kit.quicklayout`. Quick Layout is saved only by Layout → Save as Default, and applied once after the shells are restored. Shutdown no longer writes it.
 - Kit's Window → Layout submenu (Save Layout..., Load Layout..., Quick Save, Quick Load) is removed from the menus.
 - Browser window stays visible on hover over or clicks on the title bar and top bar. It hides only when closed, collapsed or not in front.
 
@@ -17,11 +17,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Removed
 
-- The old hand-built `layout.json` save and restore.
+- The old hand-built layout save and restore.
 
 ### Added
 
-- Voice window (`h4ck.voice`): while it is open, one sentence of each AI answer is read aloud with Kokoro on CUDA. "Read the whole answer" reads all of the last one, and a prompt that begins with "Read", "Say", "Speak" or "Tell" has its answer read completely, in OpenCode while it is still being written. One that begins with "Write" stays silent. "Read", "Say" and "Write" also tell the AI to answer in the chat and change no files. While t4lk listens, the voice waits until the user has been quiet for 1.5 s. Setup in `voice/README.md`.
+- Voice window (`h4ck.voice`): while it is open, one sentence of each AI answer is read aloud with Kokoro on CUDA. "Read the whole answer" reads all of the last one, and a prompt that begins with "Read", "Say", "Speak" or "Tell" has its answer read completely, in OpenCode while it is still being written. One that begins with "Write" stays silent. "Read", "Say" and "Write" also tell the AI to answer in the chat and change no files. While a dictation program that reports quiet time is listening, the voice waits for a pause. Setup in `voice/README.md`.
 - Mark text in a shell with a left drag, a double-click (word) or a triple-click (line), and extend it with Shift+click. Right-click opens a menu with Cut, Copy, Paste and Delete. Cut and Delete work on the line being typed.
 - Ctrl+C copies marked text and still interrupts when nothing is marked. Ctrl+X cuts and Ctrl+V pastes; when there is nothing to cut or no text to paste, the program gets the key.
 - A `sudo` wrapper for h4ck shells: a command run without a terminal, as AI CLIs run them, cannot prompt and is told to have the user type the password in a new shell tab.
@@ -29,7 +29,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Each Terminal row is one box holding the icon and path, a flat dark button, a shade brighter when selected. The status tiles, which never showed, are gone.
 - The Window and Layout menus are on Kit's main menu bar. The docked `h4ck` window that held them is gone, with its draggable bottom edge and drop targets.
 - MCP tools and `h4ck` commands for app status, start, quit and reload; Save as Default; reading, copying and clearing the console; a shell's folder, mouse and start folder.
-- The `/h4ck_mcp` skill in `mcp/SKILL.md`.
 - Browser screenshot, mouse, type and key press, as `h4ck browser` commands and MCP tools.
 - `h4ck browser wait` and `browser_wait`, which return once the page stops changing.
 - `browser_screenshot` and `browser_wait` return the page as an MCP image.
@@ -59,11 +58,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Added
 
-- Multi-shell persistence: `shells.json` plus per-shell transcript files under `~/.local/share/h4ck/shells/`, periodic autosave, shutdown save, and restore after launch (with staged delay before replay).
+- Multi-shell persistence: session list plus per-shell transcript files, periodic autosave, shutdown save, and restore after launch (with staged delay before replay).
 - Harness API and MCP: `session save`, shell metadata hooks, `spawnInRestore` / `primeSession`, and related socket commands.
 - `h4ck.browser`: optional Browser window (embedded Xephyr and default browser) with CLI/MCP `browser open` and `browser status`.
 - Front shell pane: Shift+drag text selection, right-click copy/paste, Ctrl+Shift+C; GPU compose deferred until `gpuWarmupFrames` (default 120).
-- Layout: save default layout on Kit shutdown; re-apply `layout.json` after shell restore when tabs and splits were saved.
+- Layout: save default layout on Kit shutdown; re-apply it after shell restore when tabs and splits were saved.
 
 ### Changed
 
@@ -76,12 +75,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Known issues
 
-- Multi-shell restore can still trigger heap corruption or early exit on some machines; see local troubleshooting notes. Large `cat` throughput remains below GNOME Terminal in benchmarks.
+- Multi-shell restore can still trigger heap corruption or early exit on some machines. Large `cat` throughput remains below GNOME Terminal in benchmarks.
 
 ## [0.1.0] - 2026-12-17
 
 ### Added
 
-- Initial public release under LGPL-2.1: Kit 110.4.2 app with `h4ck.core` PTY harness (`/tmp/h4ck.sock`), `h4ck.shell` CUDA terminal pane, `h4ck.terminal` spaces window, and `h4ck.console` top-bar menus.
+- Initial public release under LGPL-2.1: Kit 110.4.2 app with `h4ck.core` PTY harness, `h4ck.shell` CUDA terminal pane, `h4ck.terminal` spaces window, and `h4ck.console` top-bar menus.
 - `h4ck` CLI and `h4ck-mcp` stdio server for spaces, sessions, screen, keys, and wait primitives.
-- Layout **Save as Default** writing `~/.local/share/h4ck/layout.json`.
+- Layout **Save as Default**.

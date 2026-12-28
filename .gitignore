@@ -37,7 +37,8 @@ deps/**/user.toml
 # Streaming EventTrace
 *.etli
 
-# Local / personal machine files
+# Local / personal machine files. Root notes stay off GitHub.
+# README.md and CHANGELOG.md are the public GitHub versions.
 h4ck.desktop
 workspace/
 *.md
