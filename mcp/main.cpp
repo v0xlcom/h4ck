@@ -621,7 +621,7 @@ void handle(const std::string& message)
     if (method->text == "initialize")
     {
         respond(id, "\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},"
-                    "\"serverInfo\":{\"name\":\"h4ck\",\"version\":\"0.2.0\"}}");
+                    "\"serverInfo\":{\"name\":\"h4ck\",\"version\":\"0.3.0\"}}");
     }
     else if (method->text == "ping")
     {

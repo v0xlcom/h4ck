@@ -2,7 +2,7 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project uses [Semantic Versioning](https://semver.org/) for the h4ck application (`h4ck.app` and its extensions). The Omniverse Kit SDK revision remains documented separately in `VERSION.md`.
 
-## [Unreleased]
+## [0.3.0] - 2026-12-28
 
 ### Changed
 
