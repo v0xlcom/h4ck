@@ -14,6 +14,25 @@ class SquareMenuDelegate(IconMenuDelegate):
     _CYAN = 0xFFE6BF26
     _LOG_BG = 0xFF24211F
     _MAGENTA = 0xFFFF00FF
+    # Shared by all instances, by entry name: whether it is on, and its square on the screen.
+    _states: dict = {}
+    _squares: dict = {}
+
+    @classmethod
+    def set_state(cls, name: str, on: bool) -> None:
+        """Recolor a square. Kit builds it once, and changing `checked` later does not draw it again."""
+        cls._states[name] = on
+        if name in cls._squares:
+            cls._squares[name].style = {"background_color": cls._CYAN if on else cls._LOG_BG}
+
+    @classmethod
+    def forget(cls) -> None:
+        cls._states.clear()
+        cls._squares.clear()
+
+    def _is_on(self, item) -> bool:
+        # A click flips `checked` by itself, also when the window did not follow.
+        return bool(self._states.get(item.text, item.checked))
 
     def _tick_color(self, checked: bool, hovered: bool) -> int:
         if hovered:
@@ -37,11 +56,12 @@ class SquareMenuDelegate(IconMenuDelegate):
                 rect = ui.Rectangle(
                     width=side,
                     height=side,
-                    style={"background_color": self._tick_color(bool(item.checked), False)},
+                    style={"background_color": self._tick_color(self._is_on(item), False)},
                 )
                 ui.Spacer()
             ui.Spacer()
         ui.Spacer(width=self.TICK_SPACING[1])
+        self._squares[item.text] = rect
         return rect
 
     def _build_item_tick(self, item):
@@ -64,7 +84,7 @@ class SquareMenuDelegate(IconMenuDelegate):
         if square is not None and hasattr(row, "set_mouse_hovered_fn"):
 
             def on_hover(hovered, rect=square, menu_item=item):
-                rect.style = {"background_color": self._tick_color(bool(menu_item.checked), bool(hovered))}
+                rect.style = {"background_color": self._tick_color(self._is_on(menu_item), bool(hovered))}
 
             row.set_mouse_hovered_fn(on_hover)
         return None

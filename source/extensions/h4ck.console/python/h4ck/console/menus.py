@@ -198,6 +198,34 @@ def _register_h4ck_items() -> None:
     _REGISTERED = True
 
 
+def watch_windows():
+    """Keep the squares of the Window menu in step with the windows, however they are opened or closed.
+
+    The x of a tab, a saved layout, the h4ck command and the C++ extensions do not tell the menu, so the state is read.
+    """
+    shown = {}
+    frame = 0
+
+    def update(_event) -> None:
+        nonlocal frame
+        frame += 1
+        if frame % 6:
+            return
+        groups = getattr(_creator(), "_menu_defs", {}).get("Window", [])
+        now = {item.name: bool(item.ticked_fn()) for group in groups for item in group if item.name and callable(item.ticked_fn)}
+        if now == shown:
+            return
+        for name, on in now.items():
+            if shown.get(name) != on:
+                SquareMenuDelegate.set_state(name, on)
+        shown.clear()
+        shown.update(now)
+        menu_utils.refresh_menu_items("Window")
+
+    stream = omni.kit.app.get_app().get_update_event_stream()
+    return stream.create_subscription_to_pop(update, name="h4ck.console windows")
+
+
 def _drop_native_layout_menu() -> bool:
     """Take Kit's Window > Layout submenu (omni.kit.quicklayout) out. Layout > Save as Default is the only entry."""
     groups = getattr(_creator(), "_menu_defs", {}).get("Window", [])
