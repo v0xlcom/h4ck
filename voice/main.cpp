@@ -22,6 +22,7 @@
 #include <map>
 #include <mutex>
 #include <pulse/pulseaudio.h>
+#include <set>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <thread>
@@ -41,6 +42,7 @@ void report(const std::string& line)
 }
 
 // Playback, and whether a program records: then the user is talking, and the voice must not reach the microphone.
+// t4lk is the exception. It ignores its microphone while this voice speaks, so the voice only waits for a pause.
 class Speaker
 {
 public:
@@ -80,6 +82,20 @@ public:
     {
         return m_recorders > 0;
     }
+
+    bool dictating() const
+    {
+        return m_dictating > 0;
+    }
+
+    // Counts how often t4lk opened its microphone.
+    unsigned presses() const
+    {
+        return m_presses;
+    }
+
+    std::atomic<bool> waiting{ false }; // For a pause: pressing the talk button again must not drop the text.
+    std::atomic<bool> switched{ false }; // The headset button is a switch: closing the microphone is a press too.
 
     // Plays until the end, or until stop is set. Returns false when the sound server refuses.
     bool play(const float* samples, size_t count, int rate, const std::atomic<bool>& stop)
@@ -181,7 +197,6 @@ private:
 
     void countRecorders()
     {
-        m_counted = 0;
         drop(pa_context_get_source_output_info_list(
             m_context,
             [](pa_context*, const pa_source_output_info* info, int end, void* self) {
@@ -189,12 +204,32 @@ private:
                 if (info != nullptr)
                 {
                     // Level meters, such as the one in the sound settings, read only a few values per second.
-                    me->m_counted += info->sample_spec.rate >= 8000 && !info->corked ? 1 : 0;
+                    if (info->sample_spec.rate < 8000 || info->corked)
+                    {
+                        return;
+                    }
+                    const char* program = pa_proplist_gets(info->proplist, PA_PROP_APPLICATION_NAME);
+                    if (program != nullptr && std::strcmp(program, "t4lk") == 0)
+                    {
+                        me->m_found.insert(info->index);
+                    }
+                    else
+                    {
+                        ++me->m_counted;
+                    }
                 }
                 else if (end != 0)
                 {
+                    const bool opened = !std::includes(me->m_known.begin(), me->m_known.end(), me->m_found.begin(), me->m_found.end());
+                    const bool closed = me->m_found.size() < me->m_known.size();
+                    me->m_presses += opened ? 1 : 0;
+                    me->m_known.swap(me->m_found);
+                    me->m_found.clear();
+                    me->m_dictating = static_cast<int>(me->m_known.size());
                     me->m_recorders = me->m_counted;
-                    if (me->m_counted > 0 && me->onRecord != nullptr)
+                    me->m_counted = 0;
+                    const bool pressed = opened || (closed && me->switched);
+                    if ((me->m_recorders > 0 || (pressed && !me->waiting)) && me->onRecord != nullptr)
                     {
                         *me->onRecord = true;
                         pa_threaded_mainloop_signal(me->m_loop, 0);
@@ -207,7 +242,11 @@ private:
     pa_threaded_mainloop* m_loop = nullptr;
     pa_context* m_context = nullptr;
     int m_counted = 0;
-    std::atomic<int> m_recorders{ 0 };
+    std::atomic<int> m_recorders{ 0 }; // Without t4lk.
+    std::set<uint32_t> m_known; // The recordings of t4lk.
+    std::set<uint32_t> m_found;
+    std::atomic<int> m_dictating{ 0 };
+    std::atomic<unsigned> m_presses{ 0 };
 };
 
 std::mutex g_mutex;
@@ -216,9 +255,79 @@ std::deque<std::string> g_next; // One sentence, or the pieces of a whole answer
 unsigned g_turn = 0; // Counts what replaced g_next.
 std::list<std::pair<std::string, std::string>> g_answers; // Shell and its last answer, newest first.
 std::map<std::string, char> g_wishes; // Shells whose next answer is read completely (1) or stays silent (2).
+std::set<std::string> g_streamed; // Shells whose answer was already read while it was written.
+std::string g_streamShell; // Whose answer is being read while it is written,
+unsigned g_streamTurn = 0; // valid as long as this is g_turn.
 bool g_quit = false;
 std::atomic<bool> g_stop{ false };
 Speaker g_speaker;
+
+// How long the user has been quiet in t4lk, in milliseconds. -1 when t4lk does not tell: an older one hears the voice.
+int quietTime(bool& switched)
+{
+    const char* folder = std::getenv("XDG_RUNTIME_DIR");
+    const std::string path = (folder != nullptr && *folder != '\0' ? std::string(folder) : "/run/user/" + std::to_string(getuid())) + "/t4lk.sock";
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    if (path.size() >= sizeof address.sun_path)
+    {
+        return -1;
+    }
+    std::strcpy(address.sun_path, path.c_str());
+    const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    const timeval wait{ 1, 0 };
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &wait, sizeof wait);
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
+    const std::string ask = "{\"op\":\"status\"}\n";
+    std::string reply;
+    if (connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof address) == 0 &&
+        send(fd, ask.data(), ask.size(), MSG_NOSIGNAL) == static_cast<ssize_t>(ask.size()))
+    {
+        char buffer[4096];
+        for (ssize_t n; reply.size() < 65536 && reply.find('\n') == std::string::npos && (n = recv(fd, buffer, sizeof buffer, 0)) > 0;)
+        {
+            reply.append(buffer, static_cast<size_t>(n));
+        }
+    }
+    close(fd);
+    const std::string key = "\"quietMs\":";
+    const size_t at = reply.find(key);
+    switched = reply.find("\"switched\":true") != std::string::npos;
+    return at == std::string::npos ? -1 : std::atoi(reply.c_str() + at + key.size());
+}
+
+// Waits while the user dictates. False when the text must not be spoken any more.
+bool waitForPause()
+{
+    constexpr int kPause = 1500;
+    bool told = false;
+    bool ok = true;
+    g_speaker.waiting = true;
+    while (g_speaker.dictating() && !g_stop)
+    {
+        bool switched = false;
+        const int quiet = quietTime(switched);
+        // The microphone may have been closed meanwhile.
+        if (quiet < 0 && g_speaker.dictating())
+        {
+            ok = false;
+            break;
+        }
+        g_speaker.switched = switched;
+        if (quiet >= kPause)
+        {
+            break;
+        }
+        if (!told)
+        {
+            told = true;
+            report("listening");
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    }
+    g_speaker.waiting = false;
+    return ok && !g_stop && !g_speaker.recording();
+}
 
 void replace(std::deque<std::string> pieces)
 {
@@ -266,6 +375,11 @@ bool keepAnswer(const std::string& message)
         {
             g_answers.pop_back();
         }
+        if (g_streamed.erase(shell) != 0)
+        {
+            g_wishes.erase(shell);
+            return true;
+        }
         const auto found = g_wishes.find(shell);
         if (found != g_wishes.end())
         {
@@ -296,6 +410,41 @@ bool readAnswer(const std::string& shell)
         replace({ pieces.begin(), pieces.end() });
     }
     return !pieces.empty();
+}
+
+// The next sentences of an answer that is still being written.
+void moreAnswer(const std::string& message)
+{
+    const size_t end = message.find('\n');
+    if (end == std::string::npos || end + 1 >= message.size())
+    {
+        return;
+    }
+    const std::string shell = message.substr(0, end);
+    const char sign = message[end + 1];
+    const auto pieces = h4ck::wholeAnswer(message.substr(end + 2));
+    std::unique_lock<std::mutex> lock(g_mutex);
+    const bool mine = g_streamShell == shell && g_streamTurn == g_turn;
+    if (sign == '1')
+    {
+        g_streamed.insert(shell);
+        lock.unlock();
+        replace({ pieces.begin(), pieces.end() });
+        lock.lock();
+        g_streamShell = shell;
+        g_streamTurn = g_turn;
+    }
+    else if (mine && sign == 'x')
+    {
+        lock.unlock();
+        stopSpeaking();
+    }
+    else if (mine) // Otherwise it was stopped, or something newer is read.
+    {
+        g_next.insert(g_next.end(), pieces.begin(), pieces.end());
+        lock.unlock();
+        g_wake.notify_one();
+    }
 }
 
 int listenSocket()
@@ -349,7 +498,11 @@ void serve(int listener)
             send(fd, "done", 4, MSG_NOSIGNAL);
         }
         close(fd);
-        if (text == h4ck::kStopVoice)
+        if (text.compare(0, command, h4ck::kMoreAnswer) == 0)
+        {
+            moreAnswer(text.substr(command));
+        }
+        else if (text == h4ck::kStopVoice)
         {
             stopSpeaking();
         }
@@ -358,8 +511,10 @@ void serve(int listener)
             const size_t end = text.find('\n', command);
             if (end != std::string::npos)
             {
-                std::lock_guard<std::mutex> lock(g_mutex);
                 const std::string shell = text.substr(command, end - command);
+                moreAnswer(shell + "\nx"); // A new prompt ends the reading of the answer before it.
+                std::lock_guard<std::mutex> lock(g_mutex);
+                g_streamed.erase(shell);
                 g_wishes.erase(shell);
                 if (text.substr(end + 1) != "0")
                 {
@@ -467,9 +622,12 @@ int main(int argc, char** argv)
         std::lock_guard<std::mutex> lock(g_mutex);
         if (turn == g_turn)
         {
+            ++g_turn; // What is still being written is not read either.
             g_next.clear();
         }
     };
+    unsigned lastTurn = 0;
+    unsigned lastPresses = 0;
     for (;;)
     {
         std::string text;
@@ -486,13 +644,20 @@ int main(int argc, char** argv)
             turn = g_turn;
             g_stop = false;
         }
-        const auto start = Clock::now();
-        if (g_speaker.recording())
+        g_speaker.switched = false;
+        // The talk button, pressed between two sentences, ends the reading too.
+        const bool pressed = turn == lastTurn && g_speaker.presses() != lastPresses;
+        const bool speak = !pressed && !g_speaker.recording() && waitForPause();
+        const unsigned presses = g_speaker.presses();
+        if (!speak)
         {
             report("listening"); // The user is talking. The rest is dropped, it is on the screen.
             dropRest(turn);
             continue;
         }
+        lastTurn = turn;
+        lastPresses = presses;
+        const auto start = Clock::now();
         kokoro_set_language(voice, h4ck::isGerman(text) ? "gmw/de" : "gmw/en");
         kokoro_audio audio{};
         if (kokoro_synthesize_audio(voice, text.c_str(), &audio) != KOKORO_STATUS_OK)
@@ -501,6 +666,17 @@ int main(int argc, char** argv)
             continue;
         }
         kokoro_phoneme_cache_clear(voice);
+        if (g_speaker.presses() != presses)
+        {
+            g_stop = true; // The talk button was pressed just now.
+        }
+        if (g_stop)
+        {
+            dropRest(turn);
+            kokoro_audio_free(&audio);
+            report("idle");
+            continue;
+        }
         report("speaking " + text);
         report("took " + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count()));
         if (!g_speaker.play(audio.samples, static_cast<size_t>(audio.n_samples), audio.sample_rate, g_stop))

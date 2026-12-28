@@ -386,7 +386,7 @@ const std::vector<Tool>& tools()
         { "window_hide", "window hide", "Hide a window; a hidden shell keeps running", { kTitle } },
         { "window_focus", "window focus", "Show a window and bring it to the front", { kTitle } },
         { "voice_status", "voice status", "Whether voice output is on. window_show with title Voice turns it on, window_hide turns it off", {} },
-        { "voice_say", "voice say", "Speak a short text now, in English or German, up to 2000 characters. Never for your own answers: these are read without any tool, also when the prompt says \"read aloud\". Silent while a program records from the microphone",
+        { "voice_say", "voice say", "Speak a short text now, in English or German, up to 2000 characters. Never for your own answers: these are read without any tool, also when the prompt begins with \"read\", \"say\", \"speak\" or \"tell\". Silent while a program records from the microphone",
           { { "text", "string", true, "", "Text, in plain spoken words" } } },
         { "voice_read", "voice read", "Read the whole last answer of another shell aloud. Not for \"read the whole answer\" in your own chat: that is done without any tool",
           { { "session", "string", false, "", "Shell id. Empty: the newest answer of all shells" } } },

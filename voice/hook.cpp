@@ -1,8 +1,9 @@
 // Called by the hooks of the AI CLIs. It does nothing outside h4ck shells. While the Voice window is
 // closed it only passes on that a prompt is chat only.
 //   h4ck-voice-hook prompt   before an answer: tells the model to end with one spoken sentence. "Read the whole answer"
-//                            does not go to the model: the voice reads the last answer of this shell. "Read aloud"
-//                            or "Say" at the beginning has the answer read completely, "Write" keeps it silent
+//                            does not go to the model: the voice reads the last answer of this shell. "Read",
+//                            "Say", "Speak" or "Tell me" at the beginning has the answer read completely, "Write" keeps it silent
+//   h4ck-voice-hook more     while an answer is written: the next finished sentences of it, only OpenCode can do that
 //   h4ck-voice-hook stop     after an answer: that sentence is spoken, the answer is kept in memory for reading it
 
 #include "json.h"
@@ -22,7 +23,7 @@ constexpr const char* kRule =
     "a decision from the user, make it that question.";
 
 constexpr const char* kAloud =
-    "The h4ck Voice window is open. The user's words \"read aloud\" or \"say\" at the beginning ask for the voice: a text-to-speech voice reads your "
+    "The h4ck Voice window is open. The user's word \"read\", \"say\", \"speak\" or \"tell\" at the beginning asks for the voice: a text-to-speech voice reads your "
     "complete final answer to the user, you need no tool for it. Answer the rest of the prompt in plain spoken sentences that are good to "
     "listen to, without tables, symbols or a closing line that starts with \xE2\x99\xAA.";
 
@@ -84,6 +85,16 @@ int main(int argc, char** argv)
             h4ck::tellVoice(h4ck::kNextAnswer + std::string(shell) + (wish == h4ck::Wish::Aloud ? "\n1" : wish == h4ck::Wish::Silent ? "\n2" : "\n0"));
         }
         std::printf("%s\n%s\n", wish == h4ck::Wish::Aloud ? kAloud : wish == h4ck::Wish::Silent ? kSilent : kRule, beginning.chatOnly ? kChatOnly : "");
+        return 0;
+    }
+    if (mode == "more")
+    {
+        const h4ck::Json* part = json.find("part");
+        const h4ck::Json* text = json.find("text");
+        if (reads && readable && part != nullptr && part->type == 's' && text != nullptr && text->type == 's')
+        {
+            h4ck::tellVoice(h4ck::kMoreAnswer + std::string(shell) + "\n" + part->text.substr(0, 1) + text->text.substr(0, 200000));
+        }
         return 0;
     }
     if (mode != "stop" || !readable || !open)

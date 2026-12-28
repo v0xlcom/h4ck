@@ -6,11 +6,11 @@ Type or dictate **"Read the whole answer"** (or complete, full, last; German: "l
 
 The first words of a prompt choose what is spoken of its answer:
 
-- **"Read aloud ..."** or **"Say ..."** (German: "Lies laut vor", "Sag"): the whole answer, without the `♪` line. Example: "Say what CUDA is."
+- **"Read ..."**, **"Say ..."**, **"Speak ..."** or **"Tell (me) ..."** (German: "Lies", "Sag"): the whole answer, without the `♪` line. In OpenCode it is read while the AI still writes it. Example: "Say what CUDA is."
 - **"Write ..."** (German: "Schreib"): nothing, the answer is text only and has no `♪` line.
 - Anything else: one sentence.
 
-A prompt that begins with one of these words, or with a plain "Read ..." ("Lies", "Lese"), is also **chat only**: the AI changes no files or code. To have a file made, begin differently, such as "Create ...". This also holds while the window is closed. It is an instruction, not a lock, and Grok does not receive it.
+A prompt that begins with read, say or write ("Lies", "Lese", "Sag", "Schreib"), but not with speak or tell, is also **chat only**: the AI changes no files or code. To have a file made, begin differently, such as "Create ...". This also holds while the window is closed. It is an instruction, not a lock, and Grok does not receive it.
 
 ## Set up
 
@@ -26,10 +26,13 @@ OpenCode V2 gets a plugin, `opencode-voice.js`. Its background service serves al
 - `h4ck-voice-hook prompt` runs before an answer. It tells the model to end with a line that starts with `♪` and holds at most one sentence.
 - `h4ck-voice-hook stop` runs after it and passes that line on to be spoken, and the whole answer to be kept in memory. An answer without the line stays silent.
 - "Read the whole answer" is held back by the `prompt` hook, so the AI is not asked. Only OpenCode still sends it to its model.
+- `h4ck-voice-hook more` passes on the finished sentences of an answer that is still being written. Only OpenCode tells its plugin about them; the other CLIs have hooks only before and after an answer.
+- OpenCode: when a small model leaves the line out or writes only "Done", the plugin asks it once more for the sentence. A short answer is spoken as it is.
 - Grok ignores what a hook says before the answer, so it is asked for the line afterwards. This costs one more short reply.
 - Both do nothing outside h4ck shells (`H4CK_SESSION`). While the window is closed, only the chat-only rule is passed on.
 - `h4ck-voice` holds the model and plays the sound. The window starts it; it ends when its stdin closes, so also when h4ck crashes. A new sentence replaces the one being spoken.
-- While any program records from a microphone, such as t4lk during push-to-talk, the voice stops and stays silent.
+- While t4lk listens, the voice waits until the user has been quiet for 1.5 s. t4lk ignores its microphone while the voice speaks, so nothing of it is written down. Pressing the talk button ends the voice.
+- While any other program records from a microphone, such as a call, the voice stops and stays silent.
 
 Runs offline: only `build.sh` uses the internet. The text is spoken, shown in the window and not saved. The socket `$XDG_RUNTIME_DIR/h4ck-voice.sock` accepts only your user.
 

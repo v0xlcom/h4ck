@@ -11,13 +11,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Kit's Window → Layout submenu (Save Layout..., Load Layout..., Quick Save, Quick Load) is removed from the menus.
 - Browser window stays visible on hover over or clicks on the title bar and top bar. It hides only when closed, collapsed or not in front.
 
+### Fixed
+
+- The squares in the Window menu follow the windows, also when a tab is closed with its x.
+
 ### Removed
 
 - The old hand-built `layout.json` save and restore.
 
 ### Added
 
-- Voice window (`h4ck.voice`): while it is open, one sentence of each AI answer is read aloud with Kokoro on CUDA. "Read the whole answer" reads all of the last one, and a prompt that begins with "Read aloud" or "Say" has its answer read completely. One that begins with "Write" stays silent. These words, and a plain "Read", also tell the AI to answer in the chat and change no files. Setup in `voice/README.md`.
+- Voice window (`h4ck.voice`): while it is open, one sentence of each AI answer is read aloud with Kokoro on CUDA. "Read the whole answer" reads all of the last one, and a prompt that begins with "Read", "Say", "Speak" or "Tell" has its answer read completely, in OpenCode while it is still being written. One that begins with "Write" stays silent. "Read", "Say" and "Write" also tell the AI to answer in the chat and change no files. While t4lk listens, the voice waits until the user has been quiet for 1.5 s. Setup in `voice/README.md`.
 - Mark text in a shell with a left drag, a double-click (word) or a triple-click (line), and extend it with Shift+click. Right-click opens a menu with Cut, Copy, Paste and Delete. Cut and Delete work on the line being typed.
 - Ctrl+C copies marked text and still interrupts when nothing is marked. Ctrl+X cuts and Ctrl+V pastes; when there is nothing to cut or no text to paste, the program gets the key.
 - A `sudo` wrapper for h4ck shells: a command run without a terminal, as AI CLIs run them, cannot prompt and is told to have the user type the password in a new shell tab.
