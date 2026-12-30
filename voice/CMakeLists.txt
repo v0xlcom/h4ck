@@ -24,6 +24,9 @@ add_executable(h4ck-voice-hook hook.cpp)
 add_executable(language-test EXCLUDE_FROM_ALL language_test.cpp)
 target_link_libraries(language-test PRIVATE kokoro)
 
+# "cmake --build voice/build --target chatonly-test": what the chat-only lock lets through.
+add_executable(chatonly-test EXCLUDE_FROM_ALL chatonly_test.cpp)
+
 # "cmake --build voice/build --target others-test && python3 voice/others_test.py": pausing and fading, without touching what the user plays.
 add_executable(others-test EXCLUDE_FROM_ALL others_test.cpp)
 target_link_libraries(others-test PRIVATE pulse systemd pthread)

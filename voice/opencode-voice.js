@@ -161,6 +161,17 @@ export default {
       } catch {}
     })
 
+    // The lock of "Read ...", "Say ..." and "Write ...". Here an error is wanted: it refuses the tool, and the model reads it.
+    // Agents have a session of their own, so the ones above it are asked, too.
+    await ctx.tool.hook("execute.before", async (event) => {
+      let sessionID = event.sessionID
+      for (let i = 0; sessionID && i < 5; i++) {
+        const reply = await hook("tool", { tool_name: event.tool, tool_input: event.input }, sessionID)
+        if (reply) throw new Error(JSON.parse(reply).hookSpecificOutput.permissionDecisionReason)
+        sessionID = (await ctx.session.get({ sessionID }).catch(() => undefined))?.parentID
+      }
+    })
+
     // A failing hook would fail the answer, so nothing may be thrown.
     await ctx.session.hook("context", async (event) => {
       try {

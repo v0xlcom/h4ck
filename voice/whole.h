@@ -57,15 +57,15 @@ inline Beginning beginningOf(const std::vector<std::string>& words)
     static const std::set<std::string> before = { "please", "ok", "okay", "now", "and", "so", "bitte", "jetzt" };
     static const std::vector<std::pair<std::vector<std::string>, Wish>> phrases = {
         { { "tell", "me" }, Wish::Aloud }, { { "tell" }, Wish::Aloud }, { { "say" }, Wish::Aloud }, { { "speak" }, Wish::Aloud },
-        { { "read" }, Wish::Aloud }, { { "lies" }, Wish::Aloud }, { { "lese" }, Wish::Aloud }, { { "vorlesen" }, Wish::Aloud },
-        { { "sag" }, Wish::Aloud }, { { "sage" }, Wish::Aloud }, { { "lie\xC3\x9F" }, Wish::Aloud },
+        { { "read" }, Wish::Aloud }, { { "lies" }, Wish::Aloud }, { { "lese" }, Wish::Aloud }, { { "lesen" }, Wish::Aloud }, { { "vorlesen" }, Wish::Aloud },
+        { { "sag" }, Wish::Aloud }, { { "sage" }, Wish::Aloud }, { { "sagen" }, Wish::Aloud }, { { "lie\xC3\x9F" }, Wish::Aloud },
         { { "sprich" }, Wish::Aloud }, { { "spreche" }, Wish::Aloud }, { { "erz\xC3\xA4hl" }, Wish::Aloud }, { { "erz\xC3\xA4hle" }, Wish::Aloud },
         { { "erzaehl" }, Wish::Aloud }, { { "erzaehle" }, Wish::Aloud },
-        { { "write" }, Wish::Silent }, { { "schreib" }, Wish::Silent }, { { "schreibe" }, Wish::Silent }
+        { { "write" }, Wish::Silent }, { { "schreib" }, Wish::Silent }, { { "schreibe" }, Wish::Silent }, { { "schreiben" }, Wish::Silent }
     };
     static const std::set<std::string> read = { "reid", "reed" };
     // Not "tell" and "speak", "erzähl" and "sprich": "Tell me why it fails and fix it" is work.
-    static const std::set<std::string> chat = { "read", "reid", "reed", "say", "write", "lies", "lie\xC3\x9F", "lese", "sag", "sage", "schreib", "schreibe", "vorlesen" };
+    static const std::set<std::string> chat = { "read", "reid", "reed", "say", "write", "lies", "lie\xC3\x9F", "lese", "lesen", "sag", "sage", "sagen", "schreib", "schreibe", "schreiben", "vorlesen" };
     size_t at = 0;
     while (at < words.size() && before.count(words[at]) != 0)
     {

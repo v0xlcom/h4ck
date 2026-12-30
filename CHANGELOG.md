@@ -4,6 +4,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Voice: a lock behind "Read ...", "Say ..." and "Write ..." and their German forms. Until the next prompt, the AI can look things up but not change files. Run `voice/connect.py` again to add it.
+
+### Fixed
+
+- Closing or reloading h4ck no longer waits for the Browser window's Firefox. The wait probably caused graphics driver timeouts (Xid 109).
+
 ## [0.4.0] - 2026-12-30
 
 ### Added

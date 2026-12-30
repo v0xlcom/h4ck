@@ -10,7 +10,7 @@ The first words of a prompt choose what is spoken of its answer:
 - **"Write ..."** (German: "Schreib"): nothing, the answer is text only and has no `♪` line.
 - Anything else: one sentence.
 
-A prompt that begins with read, say or write ("Lies", "Lese", "Sag", "Schreib"), but not with speak or tell ("Sprich", "Erzähl"), is also **chat only**: the AI changes no files or code. To have a file made, begin differently, such as "Create ...". This also holds while the window is closed. It is an instruction, not a lock, and Grok does not receive it.
+A prompt that begins with read, say or write ("Lies", "Lesen", "Sag", "Schreib" and similar), but not with speak or tell ("Sprich", "Erzähl"), is also **chat only**: the AI changes no files or code. To have a file made, begin differently, such as "Create ...". This also holds while the window is closed. A lock makes sure of it until your next prompt: the AI can still read, search and run simple commands such as `cat`, `ls` and `git log`, but every other tool is refused (`chatonly.h`). It works in h4ck shells, and in OpenCode everywhere. It stops an eager AI, not an attacker.
 
 ## Set up
 
@@ -28,6 +28,7 @@ OpenCode V2 gets a plugin, `opencode-voice.js`. Its background service serves al
 - `german.h` turns German text into the sounds Victoria was trained with, and reads numbers, dates and abbreviations as words. `cmake --build voice/build --target language-test` builds its test. Names that sound wrong go into its word list.
 - Victoria is a model of her own, not only a voice of Emma's model. Without her files, Emma reads German with an accent. She speaks slower by nature, so she runs at 1.25 times her pace (`kGermanPace` in `main.cpp`).
 - `loudness.h` makes every sentence equally loud, -16 LUFS (`kLoudness`). Victoria was about 3 dB quieter than Emma. The few peaks that would clip are turned down smoothly for some milliseconds. A higher level would cost quality.
+- `h4ck-voice-hook tool` runs before each tool of the AI and refuses it while the chat-only lock is on. `cmake --build voice/build --target chatonly-test` builds its test.
 - `h4ck-voice-hook stop` runs after it and passes that line on to be spoken, and the whole answer to be kept in memory. An answer without the line stays silent.
 - "Read the whole answer" is held back by the `prompt` hook, so the AI is not asked. Only OpenCode still sends it to its model.
 - `h4ck-voice-hook more` passes on the finished sentences of an answer that is still being written. Only OpenCode tells its plugin about them; the other CLIs have hooks only before and after an answer.

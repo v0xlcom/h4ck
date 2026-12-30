@@ -652,7 +652,7 @@ public:
     {
         m_update.reset();
         unmapChild();
-        stopProcesses();
+        leaveProcesses();
         destroyChild();
         // Leave the Browser window alive so h4ck.terminal can still save its
         // layout after this extension has stopped Xephyr and Firefox.
@@ -1274,6 +1274,36 @@ private:
         writeSession(m_display, m_pgid, m_xephyr, m_browser);
         m_url = url;
         return true;
+    }
+
+    // Kit is closing. Waiting here for Firefox, 1.2 to 1.5 s, held up Kit's renderer, and the graphics driver timed out
+    // (Xid 109). So a small shell waits instead, ends what is left, and removes the files of the display.
+    void leaveProcesses()
+    {
+        closeNested();
+        if (m_pgid > 1)
+        {
+            killGroup(m_pgid, SIGTERM);
+            const std::string group = std::to_string(m_pgid);
+            const std::string display = std::to_string(m_display);
+            const std::string session = sessionPath();
+            const char* script =
+                "i=0; while [ $i -lt 15 ] && kill -0 -- \"-$1\"; do sleep 0.1; i=$((i+1)); done; kill -KILL -- \"-$1\"; "
+                "[ \"$2\" -ge 20 ] && rm -f \"/tmp/.X$2-lock\" \"/tmp/.X11-unix/X$2\"; rm -f \"$3\"";
+            char* argv[] = { const_cast<char*>("sh"),
+                             const_cast<char*>("-c"),
+                             const_cast<char*>(script),
+                             const_cast<char*>("h4ck-browser-end"),
+                             const_cast<char*>(group.c_str()),
+                             const_cast<char*>(display.c_str()),
+                             const_cast<char*>(session.c_str()),
+                             nullptr };
+            spawnArgv("/bin/sh", argv, nullptr, 0, true); // Should this fail, cleanupStale() does it at the next start.
+        }
+        m_browser = -1;
+        m_xephyr = -1;
+        m_pgid = -1;
+        m_display = -1;
     }
 
     void stopProcesses()

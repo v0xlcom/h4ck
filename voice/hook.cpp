@@ -4,8 +4,10 @@
 //                            does not go to the model: the voice reads the last answer of this shell. "Read",
 //                            "Say", "Speak" or "Tell me" at the beginning has the answer read completely, "Write" keeps it silent
 //   h4ck-voice-hook more     while an answer is written: the next finished sentences of it, only OpenCode can do that
+//   h4ck-voice-hook tool     before a tool runs: refuses it when the prompt was chat only and the tool could change something
 //   h4ck-voice-hook stop     after an answer: that sentence is spoken, the answer is kept in memory for reading it
 
+#include "chatonly.h"
 #include "json.h"
 #include "link.h"
 #include "spoken.h"
@@ -45,7 +47,12 @@ constexpr const char* kSilent =
 constexpr const char* kChatOnly =
     "The user began this prompt with a word that means chat only (read, say, write or their German forms). For this prompt, answer in the chat: do not "
     "create, change, move or delete files or code, and run no command or tool that changes anything, even when the prompt sounds like it. "
-    "Looking things up is fine. Give text or code that was asked for in the chat. If the task needs a change, say so in a few words instead of making it.";
+    "Looking things up is fine. Give text or code that was asked for in the chat. If the task needs a change, say so in a few words instead of making it. A lock refuses tools that could change something until the user's next prompt.";
+
+constexpr const char* kRefused =
+    "Chat only: the user began this prompt with read, say or write (or lies, sag, schreib), so nothing may be changed until their next prompt. Do not try another way. "
+    "Answer in the chat and give text or code there. Reading files, searching, and simple commands such as cat, ls, grep and git log work, without variables or output into files. "
+    "If a change is needed, tell the user to ask for it with a prompt that begins with another word, such as create or change.";
 
 } // namespace
 
@@ -64,17 +71,43 @@ int main(int argc, char** argv)
     {
         return 0;
     }
-    const bool open = h4ck::tellVoice("", &reply);
-    // An engine started before an update would speak the messages it does not know.
-    const bool reads = reply == h4ck::kEngine;
     h4ck::Json json;
     h4ck::Parser parser{ input };
     const bool readable = parser.value(json);
+    // Grok writes the names in one word.
+    const auto text = [&json](const char* name, const char* other) {
+        const h4ck::Json* value = json.find(name);
+        value = value != nullptr ? value : json.find(other);
+        return value != nullptr && value->type == 's' ? value->text : std::string();
+    };
+    const std::string session = text("session_id", "sessionId");
+    if (mode == "tool")
+    {
+        if (readable ? !h4ck::chatonly::locked(shell, session) : !h4ck::chatonly::lockedShell(shell))
+        {
+            return 0;
+        }
+        const h4ck::Json* arguments = json.find("tool_input");
+        arguments = arguments != nullptr ? arguments : json.find("toolInput");
+        const h4ck::Json* command = arguments != nullptr ? arguments->find("command") : nullptr;
+        if (!readable || !h4ck::chatonly::allowed(text("tool_name", "toolName"), command != nullptr && command->type == 's' ? command->text : ""))
+        {
+            std::printf("{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"%s\"}}\n", h4ck::jsonEscape(kRefused).c_str());
+        }
+        return 0;
+    }
+    const bool open = h4ck::tellVoice("", &reply);
+    // An engine started before an update would speak the messages it does not know.
+    const bool reads = reply == h4ck::kEngine;
     if (mode == "prompt")
     {
         const h4ck::Json* prompt = json.find("prompt");
         const h4ck::Beginning beginning =
             readable && prompt != nullptr && prompt->type == 's' ? h4ck::beginningOf(prompt->text) : h4ck::Beginning();
+        if (prompt != nullptr) // OpenCode also asks without a prompt.
+        {
+            h4ck::chatonly::lock(shell, session, beginning.chatOnly);
+        }
         if (!open)
         {
             std::printf("%s", beginning.chatOnly ? kChatOnly : "");
@@ -102,10 +135,10 @@ int main(int argc, char** argv)
     if (mode == "more")
     {
         const h4ck::Json* part = json.find("part");
-        const h4ck::Json* text = json.find("text");
-        if (reads && readable && part != nullptr && part->type == 's' && text != nullptr && text->type == 's')
+        const h4ck::Json* more = json.find("text");
+        if (reads && readable && part != nullptr && part->type == 's' && more != nullptr && more->type == 's')
         {
-            h4ck::tellVoice(h4ck::kMoreAnswer + std::string(shell) + "\n" + part->text.substr(0, 1) + text->text.substr(0, 200000));
+            h4ck::tellVoice(h4ck::kMoreAnswer + std::string(shell) + "\n" + part->text.substr(0, 1) + more->text.substr(0, 200000));
         }
         return 0;
     }
@@ -114,7 +147,7 @@ int main(int argc, char** argv)
         return 0;
     }
     const h4ck::Json* answer = json.find("last_assistant_message");
-    const std::string text = answer != nullptr && answer->type == 's' ? h4ck::spokenLine(answer->text) : std::string();
+    const std::string line = answer != nullptr && answer->type == 's' ? h4ck::spokenLine(answer->text) : std::string();
     // Grok sends the summary as a second answer. It must not replace the first.
     if (reads && answer != nullptr && answer->type == 's' && !h4ck::wholeAnswer(answer->text).empty())
     {
@@ -124,9 +157,9 @@ int main(int argc, char** argv)
             return 0;
         }
     }
-    if (!text.empty())
+    if (!line.empty())
     {
-        h4ck::tellVoice(reads ? h4ck::kSpeakLine + std::string(shell) + "\n" + text : text);
+        h4ck::tellVoice(reads ? h4ck::kSpeakLine + std::string(shell) + "\n" + line : line);
         return 0;
     }
     // Grok throws away what a hook says before the answer, so it is asked afterwards, once. Its input is told by "hookEventName".
