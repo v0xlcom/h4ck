@@ -3,7 +3,7 @@
 
 Adds three hooks to ~/.claude/settings.json (Claude Code, and Grok, which reads the same file) and to ~/.codex/hooks.json.
 Everything else in these files stays. The hooks do nothing outside h4ck shells. While the Voice window is
-closed, only the chat-only lock ("Read ...", "Say ...", "Write ...") works.
+closed, only the chat-only lock ("Read ...", "Say ...") works.
 OpenCode gets a link to opencode-voice.js in ~/.config/opencode/plugins. It works in every OpenCode session.
 """
 

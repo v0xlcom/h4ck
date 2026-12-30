@@ -63,7 +63,7 @@ int main()
         { "Erzaehl mir, was neu ist", Wish::Aloud, false, false }, { "erzaehle mir von CUDA", Wish::Aloud, false, false },
         { "erzaehle mir bitte die ganze Antwort", Wish::Aloud, false, true },
         { "Tell me what CUDA is", Wish::Aloud, false, false }, { "Speak about the last changes", Wish::Aloud, false, false },
-        { "Read the notes", Wish::Aloud, true, false }, { "Schreib mir, was neu ist", Wish::Silent, true, false },
+        { "Read the notes", Wish::Aloud, true, false }, { "Schreib mir, was neu ist", Wish::Summary, false, false },
         { "Lies mir bitte vor", Wish::Aloud, true, true }, { "Sprich", Wish::Aloud, false, true }, { "Lies die ganze Antwort vor", Wish::Aloud, true, true },
         { "Der Text sagt nichts", Wish::Summary, false, false }, { "Die Sprache ist falsch", Wish::Summary, false, false },
         { "Mach weiter und erzähl mir davon", Wish::Summary, false, false },

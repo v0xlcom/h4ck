@@ -1,6 +1,6 @@
 #pragma once
 
-// "Read the whole answer", "Read ...", "Say ...", "Speak ...", "Tell me ..." and "Write ...": recognizes them, and turns an answer into sentences that can be spoken.
+// "Read the whole answer", "Read ...", "Say ...", "Speak ..." and "Tell me ...": recognizes them, and turns an answer into sentences that can be spoken.
 
 #include "spoken.h"
 
@@ -40,8 +40,7 @@ inline std::vector<std::string> wordsOf(const std::string& text)
 enum class Wish
 {
     Summary, // Nothing: one sentence is spoken.
-    Aloud, // "Read ...", "Say ...", "Speak ...", "Tell me ...": the answer is read completely.
-    Silent // "Write ...": nothing is spoken.
+    Aloud // "Read ...", "Say ...", "Speak ...", "Tell me ...": the answer is read completely.
 };
 
 struct Beginning
@@ -60,12 +59,11 @@ inline Beginning beginningOf(const std::vector<std::string>& words)
         { { "read" }, Wish::Aloud }, { { "lies" }, Wish::Aloud }, { { "lese" }, Wish::Aloud }, { { "lesen" }, Wish::Aloud }, { { "vorlesen" }, Wish::Aloud },
         { { "sag" }, Wish::Aloud }, { { "sage" }, Wish::Aloud }, { { "sagen" }, Wish::Aloud }, { { "lie\xC3\x9F" }, Wish::Aloud },
         { { "sprich" }, Wish::Aloud }, { { "spreche" }, Wish::Aloud }, { { "erz\xC3\xA4hl" }, Wish::Aloud }, { { "erz\xC3\xA4hle" }, Wish::Aloud },
-        { { "erzaehl" }, Wish::Aloud }, { { "erzaehle" }, Wish::Aloud },
-        { { "write" }, Wish::Silent }, { { "schreib" }, Wish::Silent }, { { "schreibe" }, Wish::Silent }, { { "schreiben" }, Wish::Silent }
+        { { "erzaehl" }, Wish::Aloud }, { { "erzaehle" }, Wish::Aloud }
     };
     static const std::set<std::string> read = { "reid", "reed" };
-    // Not "tell" and "speak", "erzähl" and "sprich": "Tell me why it fails and fix it" is work.
-    static const std::set<std::string> chat = { "read", "reid", "reed", "say", "write", "lies", "lie\xC3\x9F", "lese", "lesen", "sag", "sage", "sagen", "schreib", "schreibe", "schreiben", "vorlesen" };
+    // Not "tell" and "speak", "erzähl" and "sprich": "Tell me why it fails and fix it" is work, and so is "Write a test".
+    static const std::set<std::string> chat = { "read", "reid", "reed", "say", "lies", "lie\xC3\x9F", "lese", "lesen", "sag", "sage", "sagen", "vorlesen" };
     size_t at = 0;
     while (at < words.size() && before.count(words[at]) != 0)
     {

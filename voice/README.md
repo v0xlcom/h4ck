@@ -7,10 +7,9 @@ Type or dictate **"Read the whole answer"** (or complete, full, last; German: "l
 The first words of a prompt choose what is spoken of its answer:
 
 - **"Read ..."**, **"Say ..."**, **"Speak ..."** or **"Tell (me) ..."** (German: "Lies", "Sag", "Sprich", "Erzähl", also written "Erzaehl"): the whole answer, without the `♪` line. In OpenCode it is read while the AI still writes it. Example: "Say what CUDA is."
-- **"Write ..."** (German: "Schreib"): nothing, the answer is text only and has no `♪` line.
 - Anything else: one sentence.
 
-A prompt that begins with read, say or write ("Lies", "Lesen", "Sag", "Schreib" and similar), but not with speak or tell ("Sprich", "Erzähl"), is also **chat only**: the AI changes no files or code. To have a file made, begin differently, such as "Create ...". This also holds while the window is closed. A lock makes sure of it until your next prompt: the AI can still read, search and run simple commands such as `cat`, `ls` and `git log`, but every other tool is refused (`chatonly.h`). It works in h4ck shells, and in OpenCode everywhere. It stops an eager AI, not an attacker.
+A prompt that begins with read or say ("Lies", "Lesen", "Sag" and similar), but not with speak or tell ("Sprich", "Erzähl"), is also **chat only**: the AI changes no files or code. To have a file made, begin differently, such as "Write ..." or "Create ...". This also holds while the window is closed. A lock makes sure of it until your next prompt: the AI can still read, search and run simple commands such as `cat`, `ls` and `git log`, but every other tool is refused (`chatonly.h`). It works in h4ck shells, and in OpenCode everywhere. It stops an eager AI, not an attacker.
 
 ## Set up
 

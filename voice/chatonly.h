@@ -1,4 +1,4 @@
-// The lock behind "Read ...", "Say ...", "Write ..." and their German forms: until the next prompt, the hooks refuse every
+// The lock behind "Read ...", "Say ..." and their German forms: until the next prompt, the hooks refuse every
 // tool that is not known to only look things up. It keeps an eager model from working when only an answer was wanted.
 // It is no protection against an attacker.
 #pragma once

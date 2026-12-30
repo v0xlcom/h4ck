@@ -39,12 +39,12 @@ int main()
     {
         check(h4ck::chatonly::allowed(tool, ""), false, tool);
     }
-    for (const char* prompt : { "Read the log", "Say why", "Write a poem", "Please write it", "Lies das Log", "Lie\xC3\x9F das", "Lese das", "Lesen Sie das", "Sag mir warum", "Sage es", "Sagen Sie mir", "Schreib ein Gedicht", "Schreibe es", "Schreiben Sie es",
-                                "Bitte schreib es", "Vorlesen" })
+    for (const char* prompt : { "Read the log", "Say why", "Lies das Log", "Lie\xC3\x9F das", "Lese das", "Lesen Sie das", "Sag mir warum", "Sage es", "Sagen Sie mir", "Bitte lies es", "Vorlesen" })
     {
         check(h4ck::beginningOf(prompt).chatOnly, true, prompt);
     }
-    for (const char* prompt : { "Fix it", "Tell me why and fix it", "Erz\xC3\xA4hl mir und repariere es", "Sprich weiter", "Create a file", "Erstelle eine Datei", "Do not write", "" })
+    for (const char* prompt : { "Fix it", "Tell me why and fix it", "Erz\xC3\xA4hl mir und repariere es", "Sprich weiter", "Create a file", "Erstelle eine Datei", "Do not write", "Write a file", "Please write it", "Schreib eine Datei",
+                                "Schreibe es", "Schreiben Sie es", "Bitte schreib es", "" })
     {
         check(h4ck::beginningOf(prompt).chatOnly, false, prompt);
     }

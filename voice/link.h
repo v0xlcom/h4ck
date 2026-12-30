@@ -34,7 +34,7 @@ constexpr const char* kEngine = "yes5";
 // Sent in place of a text. All but the first have the same length.
 constexpr const char* kStopVoice = "\x01stop";
 constexpr const char* kKeepAnswer = "\x01keep\n"; // Then the shell, a line break and the whole answer. Replies "done" when the summary must not be spoken.
-constexpr const char* kNextAnswer = "\x01next\n"; // Then the shell, a line break and what happens with its next answer: 0 summary, 1 read completely, 2 silent. A second sign tells the language of the prompt: d, e, or u when unknown.
+constexpr const char* kNextAnswer = "\x01next\n"; // Then the shell, a line break and what happens with its next answer: 0 summary, 1 read completely. A second sign tells the language of the prompt: d, e, or u when unknown.
 constexpr const char* kReadAnswer = "\x01read\n"; // Then the shell, or nothing for the newest answer. Replies "yes" when there is one.
 
 constexpr const char* kMoreAnswer = "\x01more\n"; // Then the shell, a line break, a sign and text of an answer still being written: 1 begins, 0 goes on, x ends it.

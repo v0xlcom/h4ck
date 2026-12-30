@@ -35,7 +35,7 @@ const reminder = (rule) =>
   `\n\n(Voice rule, do not mention it: after your complete answer, add an empty line and one last line that starts with ${NOTE} and ` +
   `tells the main fact of this answer in one short sentence. Its language: ${languageOf(rule)}. Never write only that you are done.)`
 
-// The rule that asks for the summary (kRule in hook.cpp), not the ones for "Say" and "Write".
+// The rule that asks for the summary (kRule in hook.cpp), not the one for "Say".
 const wantsAll = (rule) => rule?.includes("reads your complete final answer") ?? false
 const wantsSummary = (rule) => rule?.includes("End your final answer with") ?? false
 
@@ -161,7 +161,7 @@ export default {
       } catch {}
     })
 
-    // The lock of "Read ...", "Say ..." and "Write ...". Here an error is wanted: it refuses the tool, and the model reads it.
+    // The lock of "Read ..." and "Say ...". Here an error is wanted: it refuses the tool, and the model reads it.
     // Agents have a session of their own, so the ones above it are asked, too.
     await ctx.tool.hook("execute.before", async (event) => {
       let sessionID = event.sessionID

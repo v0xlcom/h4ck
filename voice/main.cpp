@@ -363,7 +363,7 @@ struct Line
 std::deque<Line> g_next; // One sentence, or the pieces of a whole answer. Newer text replaces all of it.
 unsigned g_turn = 0; // Counts what replaced g_next.
 std::list<std::pair<std::string, std::string>> g_answers; // Shell and its last answer, newest first.
-std::map<std::string, char> g_wishes; // Shells whose next answer is read completely (1) or stays silent (2).
+std::map<std::string, char> g_wishes; // Shells whose next answer is read completely (1).
 std::set<std::string> g_streamed; // Shells whose answer was already read while it was written.
 std::string g_streamShell; // Whose answer is being read while it is written,
 unsigned g_streamTurn = 0; // valid as long as this is g_turn,
@@ -519,7 +519,7 @@ bool keepAnswer(const std::string& message)
             g_wishes.erase(found);
         }
     }
-    return wish == '2' || (wish == '1' && readAnswer(shell));
+    return wish == '1' && readAnswer(shell);
 }
 
 bool readAnswer(const std::string& shell)

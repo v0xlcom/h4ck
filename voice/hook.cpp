@@ -2,7 +2,7 @@
 // closed it only passes on that a prompt is chat only.
 //   h4ck-voice-hook prompt   before an answer: tells the model to end with one spoken sentence. "Read the whole answer"
 //                            does not go to the model: the voice reads the last answer of this shell. "Read",
-//                            "Say", "Speak" or "Tell me" at the beginning has the answer read completely, "Write" keeps it silent
+//                            "Say", "Speak" or "Tell me" at the beginning has the answer read completely
 //   h4ck-voice-hook more     while an answer is written: the next finished sentences of it, only OpenCode can do that
 //   h4ck-voice-hook tool     before a tool runs: refuses it when the prompt was chat only and the tool could change something
 //   h4ck-voice-hook stop     after an answer: that sentence is spoken, the answer is kept in memory for reading it
@@ -39,18 +39,14 @@ constexpr const char* kAloud =
     "complete final answer to the user, you need no tool for it. Answer the rest of the prompt in plain spoken sentences that are good to "
     "listen to, without tables, symbols or a closing line that starts with \xE2\x99\xAA.";
 
-constexpr const char* kSilent =
-    "The h4ck Voice window is open, but the user wants this answer as text only. Nothing of it is spoken: do not add a closing line that starts with "
-    "\xE2\x99\xAA, and use no voice tool.";
-
 // Also while the Voice window is closed: the same word must not suddenly allow changes.
 constexpr const char* kChatOnly =
-    "The user began this prompt with a word that means chat only (read, say, write or their German forms). For this prompt, answer in the chat: do not "
+    "The user began this prompt with a word that means chat only (read, say or their German forms). For this prompt, answer in the chat: do not "
     "create, change, move or delete files or code, and run no command or tool that changes anything, even when the prompt sounds like it. "
     "Looking things up is fine. Give text or code that was asked for in the chat. If the task needs a change, say so in a few words instead of making it. A lock refuses tools that could change something until the user's next prompt.";
 
 constexpr const char* kRefused =
-    "Chat only: the user began this prompt with read, say or write (or lies, sag, schreib), so nothing may be changed until their next prompt. Do not try another way. "
+    "Chat only: the user began this prompt with read or say (or lies, sag), so nothing may be changed until their next prompt. Do not try another way. "
     "Answer in the chat and give text or code there. Reading files, searching, and simple commands such as cat, ls, grep and git log work, without variables or output into files. "
     "If a change is needed, tell the user to ask for it with a prompt that begins with another word, such as create or change.";
 
@@ -126,10 +122,10 @@ int main(int argc, char** argv)
         if (reads && readable && prompt != nullptr && prompt->type == 's')
         {
             // Also sent for other prompts: an interrupted answer leaves the wish behind.
-            h4ck::tellVoice(h4ck::kNextAnswer + std::string(shell) + (wish == h4ck::Wish::Aloud ? "\n1" : wish == h4ck::Wish::Silent ? "\n2" : "\n0") +
+            h4ck::tellVoice(h4ck::kNextAnswer + std::string(shell) + (wish == h4ck::Wish::Aloud ? "\n1" : "\n0") +
                             (german > 0 ? "d" : german < 0 ? "e" : "u"));
         }
-        std::printf("%s\n%s\n", wish == h4ck::Wish::Aloud ? kAloud : wish == h4ck::Wish::Silent ? kSilent : rule(german).c_str(), beginning.chatOnly ? kChatOnly : "");
+        std::printf("%s\n%s\n", wish == h4ck::Wish::Aloud ? kAloud : rule(german).c_str(), beginning.chatOnly ? kChatOnly : "");
         return 0;
     }
     if (mode == "more")

@@ -6,7 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Added
 
-- Voice: a lock behind "Read ...", "Say ..." and "Write ..." and their German forms. Until the next prompt, the AI can look things up but not change files. Run `voice/connect.py` again to add it.
+- Voice: a lock behind "Read ..." and "Say ..." and their German forms. Until the next prompt, the AI can look things up but not change files. Run `voice/connect.py` again to add it.
+
+### Changed
+
+- Voice: "Write ..." and "Schreib ..." are ordinary prompts again. The AI may write files, and one sentence of the answer is spoken.
 
 ### Fixed
 
