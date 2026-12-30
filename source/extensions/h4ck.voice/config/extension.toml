@@ -10,7 +10,7 @@
 
 [package]
 title = "h4ck Voice"
-version = "0.3.0"  # Semantic Versioning is used: https://semver.org/
+version = "0.4.0"  # Semantic Versioning is used: https://semver.org/
 description = "Reads one sentence of each AI answer aloud, with Kokoro on CUDA."
 category = "Example"  # How to categorize this in the Extension Manager
 changelog = "docs/CHANGELOG.md"

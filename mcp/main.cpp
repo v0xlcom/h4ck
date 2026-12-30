@@ -336,7 +336,7 @@ const std::vector<Tool>& tools()
 {
     static const std::vector<Tool> list = {
         { "app_status", "app status", "Whether h4ck is running. Most other tools need it running", {} },
-        { "app_notes", "", "Know-how about h4ck: voice output, voice input, shells, extensions, and what to check when something fails. Read it before fixing or changing h4ck", {} },
+        { "app_notes", "", "Know-how about h4ck: voice output, the speaking face, voice input, shells, extensions, and what to check when something fails. Read it before fixing or changing h4ck", {} },
         { "app_start", "app start", "Start the h4ck GUI on the user's desktop, with its log terminal, and wait for it", {} },
         { "app_quit", "app quit", "Quit h4ck. This ends every shell in it", {} },
         { "app_reload", "app reload", "Restart h4ck, as the console's Reload button does. Running programs in shells end; AI CLIs are resumed", {} },
@@ -382,8 +382,8 @@ const std::vector<Tool>& tools()
         { "session_selected", "session selected", "Selected shell id", {} },
         { "session_save", "session save", "Save every open shell and its transcript for the next start", {} },
         { "window_list", "window list", "List windows with their visibility", {} },
-        { "window_show", "window show", "Show a window, such as Terminal, Browser or Console", { kTitle } },
-        { "window_hide", "window hide", "Hide a window; a hidden shell keeps running", { kTitle } },
+        { "window_show", "window show", "Show a window, such as Terminal, Browser or Console. Voice reads answers aloud, and Face is a 3D head that speaks them while Voice is open too (about 2.5 GB of GPU memory)", { kTitle } },
+        { "window_hide", "window hide", "Hide a window; a hidden shell keeps running. Hiding Voice or Face ends its engine and frees its GPU memory", { kTitle } },
         { "window_focus", "window focus", "Show a window and bring it to the front", { kTitle } },
         { "voice_status", "voice status", "Whether voice output is on. window_show with title Voice turns it on, window_hide turns it off", {} },
         { "voice_say", "voice say", "Speak a short text now, in English or German, up to 2000 characters. Never for your own answers: these are read without any tool, also when the prompt begins with \"read\", \"say\", \"speak\" or \"tell\". Silent while a program records from the microphone",
@@ -621,7 +621,7 @@ void handle(const std::string& message)
     if (method->text == "initialize")
     {
         respond(id, "\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},"
-                    "\"serverInfo\":{\"name\":\"h4ck\",\"version\":\"0.3.0\"}}");
+                    "\"serverInfo\":{\"name\":\"h4ck\",\"version\":\"0.4.0\"}}");
     }
     else if (method->text == "ping")
     {

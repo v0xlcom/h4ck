@@ -57,3 +57,7 @@ voice/build/
 voice/kokoro.cpp/
 voice/models/
 !/voice/README.md
+
+# Head and libraries of h4ck.face: fetched by face/setup.sh
+face/assets/
+face/pylib/

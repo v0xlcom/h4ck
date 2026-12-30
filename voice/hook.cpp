@@ -16,11 +16,21 @@
 namespace
 {
 
-constexpr const char* kRule =
+// The summary follows the language of the prompt.
+constexpr const char* kRuleStart =
     "The h4ck Voice window is open. End your final answer with an empty line and then one extra last line that starts with \xE2\x99\xAA and holds a "
-    "summary of at most one short sentence. A text-to-speech voice reads only this line to the user. Write it in English, also "
-    "when the answer is in another language, in plain spoken words without Markdown, code, paths, links or symbols. If you need "
+    "summary of at most one short sentence. A text-to-speech voice reads only this line to the user. ";
+constexpr const char* kInGerman = "Write it in German, because the user's prompt is in German, ";
+constexpr const char* kInEnglish = "Write it in English, because the user's prompt is in English, ";
+constexpr const char* kInEither = "Write it in German when the user writes German, otherwise in English, ";
+constexpr const char* kRuleEnd =
+    "in plain spoken words without Markdown, code, paths, links or symbols. If you need "
     "a decision from the user, make it that question.";
+
+std::string rule(int german)
+{
+    return std::string(kRuleStart) + (german > 0 ? kInGerman : german < 0 ? kInEnglish : kInEither) + kRuleEnd;
+}
 
 constexpr const char* kAloud =
     "The h4ck Voice window is open. The user's word \"read\", \"say\", \"speak\" or \"tell\" at the beginning asks for the voice: a text-to-speech voice reads your "
@@ -79,12 +89,14 @@ int main(int argc, char** argv)
             return 0;
         }
         const h4ck::Wish wish = beginning.wish;
+        const int german = readable && prompt != nullptr && prompt->type == 's' ? h4ck::germanScore(prompt->text.substr(0, 4000)) : 0;
         if (reads && readable && prompt != nullptr && prompt->type == 's')
         {
             // Also sent for other prompts: an interrupted answer leaves the wish behind.
-            h4ck::tellVoice(h4ck::kNextAnswer + std::string(shell) + (wish == h4ck::Wish::Aloud ? "\n1" : wish == h4ck::Wish::Silent ? "\n2" : "\n0"));
+            h4ck::tellVoice(h4ck::kNextAnswer + std::string(shell) + (wish == h4ck::Wish::Aloud ? "\n1" : wish == h4ck::Wish::Silent ? "\n2" : "\n0") +
+                            (german > 0 ? "d" : german < 0 ? "e" : "u"));
         }
-        std::printf("%s\n%s\n", wish == h4ck::Wish::Aloud ? kAloud : wish == h4ck::Wish::Silent ? kSilent : kRule, beginning.chatOnly ? kChatOnly : "");
+        std::printf("%s\n%s\n", wish == h4ck::Wish::Aloud ? kAloud : wish == h4ck::Wish::Silent ? kSilent : rule(german).c_str(), beginning.chatOnly ? kChatOnly : "");
         return 0;
     }
     if (mode == "more")
@@ -114,14 +126,14 @@ int main(int argc, char** argv)
     }
     if (!text.empty())
     {
-        h4ck::tellVoice(text);
+        h4ck::tellVoice(reads ? h4ck::kSpeakLine + std::string(shell) + "\n" + text : text);
         return 0;
     }
     // Grok throws away what a hook says before the answer, so it is asked afterwards, once. Its input is told by "hookEventName".
     const h4ck::Json* again = json.find("stop_hook_active");
     if (json.find("hookEventName") != nullptr && answer != nullptr && (again == nullptr || again->text != "true"))
     {
-        std::printf("{\"decision\":\"block\",\"reason\":\"%s Your last answer had no such line: reply now with only that line.\"}\n", h4ck::jsonEscape(kRule).c_str());
+        std::printf("{\"decision\":\"block\",\"reason\":\"%s Your last answer had no such line: reply now with only that line.\"}\n", h4ck::jsonEscape(rule(0)).c_str());
     }
     return 0;
 }

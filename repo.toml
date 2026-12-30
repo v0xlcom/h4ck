@@ -125,6 +125,7 @@ publish_pip_cache = false
 # Apps to run and precache
 apps = [
     "${root}/source/apps/h4ck.app.kit",
+    "${root}/source/apps/h4ck.face.render.kit",
 ]
 
 # registries = [

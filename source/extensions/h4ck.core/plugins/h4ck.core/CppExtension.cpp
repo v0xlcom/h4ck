@@ -355,7 +355,7 @@ void fillInterface(h4ck::IHarness& iface)
         return cmd.ok ? cmd.result : -1;
     };
     iface.inputMark = [](int session, int64_t line0, int col0, int64_t* line1, int* col1, bool trim, int* toStart,
-                         int* length) {
+                         int* toEnd) {
         Cmd cmd{ Op::InputMark };
         cmd.session = session;
         cmd.line0 = line0;
@@ -371,7 +371,7 @@ void fillInterface(h4ck::IHarness& iface)
         *line1 = cmd.line1;
         *col1 = cmd.b;
         *toStart = cmd.outCap;
-        *length = cmd.out2Cap;
+        *toEnd = cmd.out2Cap;
         return 1;
     };
     iface.pasteText = [](int session, const char* text, int length) {

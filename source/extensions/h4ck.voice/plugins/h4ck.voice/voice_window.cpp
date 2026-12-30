@@ -129,7 +129,7 @@ private:
         auto stop = omni::ui::Button::create("Stop");
         stop->setClickedFn([this]() { send("stop"); });
         auto test = omni::ui::Button::create("Test");
-        test->setClickedFn([this]() { send("say Hello, I am Emma. I will read you a short summary of every answer."); });
+        test->setClickedFn([this]() { send("test"); });
         omni::ui::ContainerStack::instance().pop();
         omni::ui::ContainerStack::instance().pop();
     }
@@ -204,6 +204,8 @@ private:
         const std::string program = folder + "/build/h4ck-voice";
         std::string model = folder + "/models/kokoro-82m-f16.gguf";
         std::string voice = folder + "/models/kokoro-voice-bf_emma.gguf";
+        std::string germanModel = folder + "/models/kokoro-german-victoria-f16.gguf";
+        std::string germanVoice = folder + "/models/kokoro-voice-victoria.gguf";
         if (::access(program.c_str(), X_OK) != 0)
         {
             show("Not built yet: run voice/build.sh", kMagenta);
@@ -238,11 +240,12 @@ private:
             }
         }
         env.push_back(nullptr);
-        char* argv[] = { const_cast<char*>(program.c_str()), model.data(), voice.data(), nullptr };
+        char* argv[] = { const_cast<char*>(program.c_str()), model.data(), voice.data(), germanModel.data(), germanVoice.data(), nullptr };
         pid_t pid = 0;
         if (posix_spawn(&pid, program.c_str(), &actions, nullptr, argv, env.data()) == 0)
         {
             m_pid = pid;
+            m_german = false;
             m_in = in[1];
             m_out = out[0];
             show("Loading...", kGrey);
@@ -331,15 +334,23 @@ private:
         const size_t space = line.find(' ');
         const std::string word = line.substr(0, space);
         const std::string rest = space == std::string::npos ? std::string() : line.substr(space + 1);
-        if (word == "ready")
+        if (word == "german")
         {
-            m_ready = "Emma is on (" + rest + ")";
+            m_german = true;
+        }
+        else if (word == "ready")
+        {
+            m_ready = std::string(m_german ? "Emma and Victoria are on (" : "Emma is on (") + rest + ")";
             show(m_ready, kWhite);
+        }
+        else if (word == "voice")
+        {
+            m_speaker = rest;
         }
         else if (word == "speaking")
         {
             m_spoken = rest;
-            show("Speaking", kMagenta);
+            show(m_speaker + " is speaking", kMagenta);
             paint();
         }
         else if (word == "idle")
@@ -364,6 +375,7 @@ private:
     std::string m_statusText;
     std::string m_spoken;
     std::string m_ready;
+    std::string m_speaker = "Emma";
     std::string m_pending;
     uint32_t m_color = kGrey;
     int m_startFrames = 10;
@@ -371,6 +383,7 @@ private:
     bool m_open = false;
     bool m_tried = false;
     bool m_failed = false;
+    bool m_german = false; // The German voice is loaded.
     pid_t m_pid = 0;
     int m_in = -1;
     int m_out = -1;

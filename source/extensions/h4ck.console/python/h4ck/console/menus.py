@@ -186,6 +186,7 @@ def _register_h4ck_items() -> None:
             MenuItemDescription(name="Terminal", ticked=True, ticked_fn=lambda: _window_visible("Terminal"), onclick_fn=lambda: _toggle_window("Terminal")),
             MenuItemDescription(name="Browser", ticked=True, ticked_fn=lambda: _window_visible("Browser"), onclick_fn=lambda: _toggle_window("Browser")),
             MenuItemDescription(name="Voice", ticked=True, ticked_fn=lambda: _window_visible("Voice"), onclick_fn=lambda: _toggle_window("Voice")),
+            MenuItemDescription(name="Face", ticked=True, ticked_fn=lambda: _window_visible("Face"), onclick_fn=lambda: _toggle_window("Face")),
         ],
         "Window",
         delegate=squares,

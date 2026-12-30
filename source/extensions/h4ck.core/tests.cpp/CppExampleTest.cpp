@@ -1,4 +1,6 @@
+#include <h4ck/core/EraseWalk.h>
 #include <h4ck/core/IHarness.h>
+#include <h4ck/core/ResizeSettle.h>
 
 #include <carb/BindingsUtils.h>
 #include <doctest/doctest.h>
@@ -37,6 +39,54 @@ bool waitFor(h4ck::IHarness* api, int session, const char* needle, int millis)
 
 TEST_SUITE("h4ck.core")
 {
+    TEST_CASE("a dragged size is applied once, after the button is released")
+    {
+        h4ck::ResizeSettle settle;
+        int frame = 0;
+        for (int i = 0; i < 100; ++i)
+        {
+            CHECK_FALSE(settle.step(++frame, { 80 + i, 24, 0, 0 }, true, i, 0));
+        }
+        int waited = 1;
+        while (!settle.step(++frame, { 179, 24, 0, 0 }, false, 99, 0))
+        {
+            REQUIRE(++waited < 50);
+        }
+        CHECK(waited == h4ck::ResizeSettle::kSettleFrames);
+    }
+
+    TEST_CASE("a size dragged by the window manager waits until it rests")
+    {
+        // The window manager holds the mouse, so the button never shows.
+        h4ck::ResizeSettle settle;
+        int frame = 0;
+        for (int i = 0; i < 100; ++i)
+        {
+            // The size changes only every fourth frame.
+            CHECK_FALSE(settle.step(++frame, { 80 + i / 4, 24, 0, 0 }, false, 0, 0));
+        }
+        int waited = 0;
+        while (!settle.step(++frame, { 200, 24, 0, 0 }, false, 0, 0))
+        {
+            REQUIRE(++waited < 50);
+        }
+        CHECK(waited == h4ck::ResizeSettle::kPausedFrames);
+    }
+
+    TEST_CASE("a held but resting mouse applies the size")
+    {
+        h4ck::ResizeSettle settle;
+        int frame = 0;
+        int waited = 0;
+        while (!settle.step(++frame, { 100, 30, 0, 0 }, true, 5, 5))
+        {
+            // A second call in one frame does not count.
+            CHECK_FALSE(settle.step(frame, { 100, 30, 0, 0 }, true, 5, 5));
+            REQUIRE(++waited < 50);
+        }
+        CHECK(waited == h4ck::ResizeSettle::kPausedFrames);
+    }
+
     TEST_CASE("printf hello lands on the screen")
     {
         h4ck::IHarness* api = harness();
@@ -251,25 +301,93 @@ TEST_SUITE("h4ck.core")
         int64_t top = 0;
         top += api->viewState(session, &top, nullptr);
         int toStart = 0;
-        int length = 0;
+        int toEnd = 0;
         // The whole row: blanks after the text do not count.
         int64_t endLine = top + 1;
         int endCol = 80;
-        CHECK(api->inputMark(session, top + 1, 2, &endLine, &endCol, true, &toStart, &length) == 1);
+        CHECK(api->inputMark(session, top + 1, 2, &endLine, &endCol, true, &toStart, &toEnd) == 1);
         CHECK(endCol == 9);
         CHECK(toStart == -7);
-        CHECK(length == 7);
+        CHECK(toEnd == 0);
         // Output is not input.
         endLine = top;
         endCol = 5;
-        CHECK(api->inputMark(session, top, 0, &endLine, &endCol, true, &toStart, &length) == 0);
+        CHECK(api->inputMark(session, top, 0, &endLine, &endCol, true, &toStart, &toEnd) == 0);
         // While a command runs, keys would be echoed as text.
         CHECK(api->writeBytes(session, "\025sleep 5\n", 9));
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
         endLine = top + 2;
         endCol = 5;
-        CHECK(api->inputMark(session, top + 2, 0, &endLine, &endCol, false, &toStart, &length) == 0);
+        CHECK(api->inputMark(session, top + 2, 0, &endLine, &endCol, false, &toStart, &toEnd) == 0);
         CHECK(api->closeSession(session));
+    }
+
+    TEST_CASE("text that an AI CLI wraps itself can be edited")
+    {
+        h4ck::IHarness* api = harness();
+        REQUIRE(api != nullptr);
+        const int session = api->spawn(nullptr);
+        REQUIRE(session > 0);
+        REQUIRE(waitFor(api, session, "$", 3000));
+        // An input box with three rows, and the cursor after "five".
+        const char line[] = "clear; printf 'out\\n────\\n❯ one two\\n  three\\n  four five\\n────\\nfoot\\033[5;12H'; read -rsn1\n";
+        CHECK(api->writeBytes(session, line, static_cast<int>(sizeof line) - 1));
+        REQUIRE(waitFor(api, session, "foot", 3000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        int64_t top = 0;
+        top += api->viewState(session, &top, nullptr);
+        int toStart = 0;
+        int toEnd = 0;
+        // From "two" to "four": the line breaks are not counted.
+        int64_t endLine = top + 4;
+        int endCol = 6;
+        CHECK(api->inputMark(session, top + 2, 6, &endLine, &endCol, true, &toStart, &toEnd) == 1);
+        CHECK(toStart == -17);
+        CHECK(toEnd == -5);
+        // The text above the box and the line below it are not input.
+        for (const int row : { 0, 6 })
+        {
+            endLine = top + row;
+            endCol = 3;
+            CHECK(api->inputMark(session, top + row, 0, &endLine, &endCol, true, &toStart, &toEnd) == 0);
+        }
+        CHECK(api->closeSession(session));
+    }
+
+    TEST_CASE("marked text is erased only when the cursor is seen at both ends")
+    {
+        using h4ck::EraseWalk;
+        const auto at = [](int ms) { return EraseWalk::Clock::time_point{} + std::chrono::milliseconds(1000 + ms); };
+        EraseWalk walk;
+        EraseWalk::Step step = walk.step(at(0), 20, -8, -3);
+        CHECK(step.act == EraseWalk::Act::eMove);
+        CHECK(step.count == -8);
+        CHECK(walk.step(at(10), 15, -3, 2).act == EraseWalk::Act::eWait);
+        CHECK(walk.step(at(20), 12, 0, 5).act == EraseWalk::Act::eWait);
+        CHECK(walk.step(at(130), 12, 0, 5).act == EraseWalk::Act::eWait); // At the start.
+        step = walk.step(at(140), 12, 0, 5);
+        CHECK(step.act == EraseWalk::Act::eMove);
+        CHECK(step.count == 5);
+        // A line break was not counted, so one more step is needed.
+        CHECK(walk.step(at(150), 16, -4, 1).act == EraseWalk::Act::eWait);
+        step = walk.step(at(260), 16, -4, 1);
+        CHECK(step.act == EraseWalk::Act::eMove);
+        CHECK(step.count == 1);
+        CHECK(walk.step(at(270), 17, -5, 0).act == EraseWalk::Act::eWait);
+        step = walk.step(at(380), 17, -5, 0);
+        CHECK(step.act == EraseWalk::Act::eErase);
+        CHECK(step.count == 6);
+
+        EraseWalk away;
+        CHECK_FALSE(away.lost(at(0)));
+        CHECK(away.step(at(300), 20, -8, -3).act == EraseWalk::Act::eMove);
+        CHECK_FALSE(away.lost(at(600)));
+        CHECK(away.lost(at(1200)));
+
+        EraseWalk stuck;
+        CHECK(stuck.step(at(0), 20, -8, -3).act == EraseWalk::Act::eMove);
+        CHECK(stuck.step(at(400), 20, -8, -3).act == EraseWalk::Act::eWait);
+        CHECK(stuck.step(at(600), 20, -8, -3).act == EraseWalk::Act::eStop);
     }
 
     TEST_CASE("status cells dirty and wait")

@@ -109,7 +109,7 @@ enum class Op
 void touchInput(Session& session);
 std::string sessionTranscript(Session& session, int maxLines);
 std::string selectionText(Session& session, int64_t line0, int col0, int64_t line1, int col1);
-bool inputMark(Session& session, int64_t line0, int col0, int64_t& line1, int& col1, bool trim, int& toStart, int& length);
+bool inputMark(Session& session, int64_t line0, int col0, int64_t& line1, int& col1, bool trim, int& toStart, int& toEnd);
 std::string pasteBytes(const std::string& text);
 struct Harness;
 bool saveShellsFile(Harness& state);

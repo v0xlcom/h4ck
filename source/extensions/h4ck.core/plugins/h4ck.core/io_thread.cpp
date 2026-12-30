@@ -848,10 +848,10 @@ void run(Harness& state, Cmd& cmd)
                 break;
             }
             int toStart = 0;
-            int length = 0;
-            cmd.result = inputMark(*session, cmd.line0, cmd.a, cmd.line1, cmd.b, cmd.codepoint != 0, toStart, length) ? 1 : 0;
+            int toEnd = 0;
+            cmd.result = inputMark(*session, cmd.line0, cmd.a, cmd.line1, cmd.b, cmd.codepoint != 0, toStart, toEnd) ? 1 : 0;
             cmd.outCap = toStart;
-            cmd.out2Cap = length;
+            cmd.out2Cap = toEnd;
             cmd.ok = true;
             break;
         }

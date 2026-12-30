@@ -28,9 +28,12 @@ function hook(mode, input, sessionID) {
 // Small models lose the rule of the system prompt behind long search results, write "Done." or copy the line of an
 // earlier answer. So the rule is repeated at the prompt, earlier lines are hidden, and a missing line is asked for.
 const NOTE = "\u266A"
-const REMINDER =
+// The rule of the hook names the language of the prompt.
+const languageOf = (rule) =>
+  rule?.includes("Write it in German, ") ? "German" : rule?.includes("Write it in English, ") ? "English" : "German if the user writes German, otherwise English"
+const reminder = (rule) =>
   `\n\n(Voice rule, do not mention it: after your complete answer, add an empty line and one last line that starts with ${NOTE} and ` +
-  "tells the main fact of this answer in one short English sentence. Never write only that you are done.)"
+  `tells the main fact of this answer in one short sentence. Its language: ${languageOf(rule)}. Never write only that you are done.)`
 
 // The rule that asks for the summary (kRule in hook.cpp), not the ones for "Say" and "Write".
 const wantsAll = (rule) => rule?.includes("reads your complete final answer") ?? false
@@ -129,8 +132,8 @@ export default {
       // The end holds the conclusion, the start the topic.
       const part = answer.length > 6000 ? answer.slice(0, 3000) + "\n...\n" + answer.slice(-3000) : answer
       const prompt =
-        "Tell the main fact of the text below in one short English sentence of at most 25 words, in plain spoken words without " +
-        `Markdown, links or symbols. Reply with only that sentence.\n\n<text>\n${part}\n</text>`
+        "Tell the main fact of the text below in one short sentence of at most 25 words, in plain spoken words without " +
+        `Markdown, links or symbols. Reply with only that sentence. Its language: ${languageOf(rules.get(sessionID))}.\n\n<text>\n${part}\n</text>`
       asking.set(sessionID, prompt)
       let result
       try {
@@ -178,7 +181,7 @@ export default {
         const last = event.messages.findLastIndex((message) => message.role === "user")
         event.messages = event.messages.map((message, i) => {
           if (!Array.isArray(message.content)) return message
-          if (i === last && wantsSummary(rule)) return copy(message, [...message.content, { type: "text", text: REMINDER }])
+          if (i === last && wantsSummary(rule)) return copy(message, [...message.content, { type: "text", text: reminder(rule) }])
           if (message.role !== "assistant" || !message.content.some((part) => part.type === "text" && part.text.includes(NOTE))) return message
           return copy(message, message.content.map((part) => (part.type === "text" ? { ...part, text: split(part.text).answer || "..." } : part)))
         })

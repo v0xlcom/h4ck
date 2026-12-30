@@ -25,4 +25,5 @@ for _ in $(seq 50); do
   sleep 0.1
 done
 echo "reload: starting h4ck"
-exec "$(cd "$(dirname "$0")" && pwd)/launch-h4ck.sh"
+# The old h4ck passes on that it runs in a log terminal. The new one needs a terminal of its own.
+exec env -u H4CK_IN_LOG_TERMINAL "$(cd "$(dirname "$0")" && pwd)/launch-h4ck.sh"

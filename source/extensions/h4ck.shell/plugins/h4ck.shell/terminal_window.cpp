@@ -1,6 +1,9 @@
 #include "frame.h"
 #include "glyph_atlas.h"
 
+#include <h4ck/core/EraseWalk.h>
+#include <h4ck/core/ResizeSettle.h>
+
 #include <carb/PluginUtils.h>
 #include <carb/eventdispatcher/IEventDispatcher.h>
 #include <carb/input/IInput.h>
@@ -487,6 +490,8 @@ private:
         int dockWait = 0;
         float viewW = 0.f;
         float viewH = 0.f;
+        bool sized = false;
+        h4ck::ResizeSettle settle;
         int scroll = 0;
         int seenHistory = -1;
         bool repaint = false;
@@ -1317,17 +1322,19 @@ private:
         }
     }
 
+    // The arrow keys from the cursor to both ends of the span, when it is in the text being typed.
+    bool inputSpan(int session, Span& span, bool trim, int& toStart, int& toEnd) const
+    {
+        return m_harness != nullptr && m_harness->inputMark(session, span.from.line, span.from.col, &span.to.line, &span.to.col,
+                                                            trim, &toStart, &toEnd) == 1;
+    }
+
     bool canErase(const Pane& pane) const
     {
-        if (!hasMark(pane) || m_harness == nullptr)
-        {
-            return false;
-        }
         Span span = markSpan(pane);
         int toStart = 0;
-        int length = 0;
-        return m_harness->inputMark(pane.session, span.from.line, span.from.col, &span.to.line, &span.to.col, true,
-                                    &toStart, &length) == 1;
+        int toEnd = 0;
+        return hasMark(pane) && inputSpan(pane.session, span, true, toStart, toEnd);
     }
 
     void sendKeys(int session, int key, int count)
@@ -1338,29 +1345,20 @@ private:
         }
     }
 
-    // The text belongs to the program, so it is erased with the keys a user would press: arrows to its start,
-    // arrows to its end, then Backspace. Each step waits until the cursor is seen there. If it goes anywhere
-    // else, nothing is erased.
+    // The text belongs to the program, so it is erased with the keys a user would press. EraseWalk says which.
     void eraseMark(int session)
     {
         Pane* pane = findPane(session);
-        if (pane == nullptr || !canErase(*pane))
+        Span span = pane != nullptr ? markSpan(*pane) : Span{};
+        int toStart = 0;
+        int toEnd = 0;
+        if (pane == nullptr || m_erase.session == session || !hasMark(*pane) || !inputSpan(session, span, true, toStart, toEnd))
         {
             return;
         }
-        m_erase = {};
-        m_erase.session = session;
-        m_erase.span = markSpan(*pane);
-        m_erase.text = pane->markText;
-        int toStart = 0;
-        int length = 0;
-        m_harness->inputMark(session, m_erase.span.from.line, m_erase.span.from.col, &m_erase.span.to.line,
-                             &m_erase.span.to.col, true, &toStart, &length);
+        m_erase = { session, span, pane->markText, {} };
         pane->scroll = 0;
         pane->repaint = true;
-        m_erase.seen = toStart;
-        m_erase.seenAt = std::chrono::steady_clock::now();
-        sendKeys(session, toStart > 0 ? VTERM_KEY_RIGHT : VTERM_KEY_LEFT, std::abs(toStart));
     }
 
     void stepErase()
@@ -1369,60 +1367,55 @@ private:
         {
             return;
         }
-        Pane* pane = findPane(m_erase.session);
+        const int session = m_erase.session;
+        Pane* pane = findPane(session);
         Span span = m_erase.span;
         int toStart = 0;
-        int length = 0;
-        if (pane == nullptr || !hasMark(*pane) || pane->markText != m_erase.text ||
-            m_harness->inputMark(m_erase.session, span.from.line, span.from.col, &span.to.line, &span.to.col, false,
-                                 &toStart, &length) != 1)
-        {
-            m_erase.session = -1;
-            return;
-        }
+        int toEnd = 0;
+        int row = 0;
+        int col = 0;
+        int visible = 0;
         const auto now = std::chrono::steady_clock::now();
-        if (toStart != m_erase.seen)
+        if (pane == nullptr || !hasMark(*pane) || pane->markText != m_erase.text ||
+            m_harness->copyCursor(session, &row, &col, &visible) != 1)
         {
-            m_erase.seen = toStart;
-            m_erase.seenAt = now;
-        }
-        const bool settled = now - m_erase.seenAt > std::chrono::milliseconds(250);
-        if (!m_erase.atStart)
-        {
-            if (toStart != 0 && !settled)
-            {
-                return;
-            }
-            // The cursor stops short of the start when the mark includes the prompt.
-            const int count = length + toStart;
-            if (toStart > 0 || count < 1)
-            {
-                m_erase.session = -1;
-                return;
-            }
-            m_erase.atStart = true;
-            m_erase.count = count;
-            m_erase.seenAt = now;
-            sendKeys(m_erase.session, VTERM_KEY_RIGHT, count);
+            m_erase.session = -1;
             return;
         }
-        if (toStart == -length && readMark(*pane) == m_erase.text)
+        if (!inputSpan(session, span, false, toStart, toEnd))
         {
-            sendKeys(m_erase.session, VTERM_KEY_BACKSPACE, m_erase.count);
-            clearMark(*pane);
-            m_erase.session = -1;
+            m_erase.session = m_erase.walk.lost(now) ? -1 : session;
+            return;
         }
-        else if (settled)
+        using Act = h4ck::EraseWalk::Act;
+        const auto step = m_erase.walk.step(now, row * 65536 + col, toStart, toEnd);
+        if (step.act == Act::eMove)
         {
+            sendKeys(session, step.count > 0 ? VTERM_KEY_RIGHT : VTERM_KEY_LEFT, std::abs(step.count));
+        }
+        else if (step.act != Act::eWait)
+        {
+            if (step.act == Act::eErase && readMark(*pane) == m_erase.text)
+            {
+                sendKeys(session, VTERM_KEY_BACKSPACE, step.count);
+                clearMark(*pane);
+            }
             m_erase.session = -1;
         }
     }
 
-    // Ctrl+C, Ctrl+X and Ctrl+V. False leaves the key to the program, so Ctrl+C still interrupts.
+    // Ctrl+C, Ctrl+X and Ctrl+V, and Delete or Backspace for marked text. False leaves the key to the program, so Ctrl+C
+    // still interrupts.
     bool clipboardKey(carb::input::KeyboardInput key, int mods)
     {
         using carb::input::KeyboardInput;
         Pane* pane = findPane(m_session);
+        if (pane != nullptr && mods == h4ck::kModNone && (key == KeyboardInput::eDel || key == KeyboardInput::eBackspace) &&
+            canErase(*pane))
+        {
+            eraseMark(m_session);
+            return true;
+        }
         if (mods != h4ck::kModCtrl || pane == nullptr)
         {
             return false;
@@ -2004,6 +1997,21 @@ private:
         m_harness->selectSession(session);
     }
 
+    bool resizeSettled(Pane& pane, int cols, int rows)
+    {
+        bool down = false;
+        int mouseX = 0;
+        int mouseY = 0;
+        if (carb::input::Mouse* mouse = mouseDevice())
+        {
+            down = m_input->getMouseValue(mouse, carb::input::MouseInput::eLeftButton) > 0.5f;
+            const carb::Float2 at = m_input->getMouseCoordsPixel(mouse);
+            mouseX = static_cast<int>(at.x);
+            mouseY = static_cast<int>(at.y);
+        }
+        return pane.settle.step(m_frame, { cols, rows, 0, 0 }, down, mouseX, mouseY);
+    }
+
     void applyGrid(float viewW, float viewH)
     {
         if (m_harness == nullptr || m_session < 0 || !m_window)
@@ -2040,14 +2048,26 @@ private:
         {
             rows = 150;
         }
+        Pane* pane = findPane(m_session);
         if (cols == m_cols && rows == m_rows)
+        {
+            if (pane != nullptr)
+            {
+                pane->settle.reset();
+            }
+            return;
+        }
+        // Every new grid costs new CUDA buffers and a new Kit texture. A new pane takes its first size at once.
+        if (pane != nullptr && pane->sized && !resizeSettled(*pane, cols, rows))
         {
             return;
         }
         m_cols = cols;
         m_rows = rows;
-        if (Pane* pane = findPane(m_session))
+        if (pane != nullptr)
         {
+            pane->sized = true;
+            pane->settle.reset();
             clearMark(*pane);
         }
         m_harness->resize(m_session, rows, cols);
@@ -2383,10 +2403,7 @@ private:
         int session = -1;
         Span span;
         std::string text;
-        bool atStart = false;
-        int count = 0;
-        int seen = 0;
-        std::chrono::steady_clock::time_point seenAt{};
+        h4ck::EraseWalk walk;
     };
     Erase m_erase;
     float m_menuX = 0.f;

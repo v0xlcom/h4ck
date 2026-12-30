@@ -1,0 +1,11 @@
+[package]
+title = "h4ck Face"
+version = "0.4.0"
+description = "A 3D head whose mouth follows the voice. The renderer runs only while the window is open."
+category = "h4ck"
+
+[dependencies]
+"omni.ui" = {}
+
+[[python.module]]
+name = "h4ck.face"

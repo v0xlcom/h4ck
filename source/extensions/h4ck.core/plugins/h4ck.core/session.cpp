@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstring>
 #include <iterator>
+#include <utility>
 
 #include <termios.h>
 
@@ -425,7 +426,144 @@ std::string selectionText(Session& session, int64_t line0, int col0, int64_t lin
     return text;
 }
 
-bool inputMark(Session& session, int64_t line0, int col0, int64_t& line1, int& col1, bool trim, int& toStart, int& length)
+namespace
+{
+
+// The rows of the text being typed.
+struct InputRows
+{
+    int first = 0;
+    int last = 0;
+    int left = 0; // Column where the text begins.
+    int border = -1; // Column of a vertical line on every row.
+    bool drawn = false; // The program breaks the lines itself, as AI CLIs do. Otherwise the terminal does.
+};
+
+uint32_t glyphAt(Session& session, int row, int col)
+{
+    VTermScreenCell cell{};
+    vterm_screen_get_cell(session.screen, VTermPos{ row, col }, &cell);
+    return cell.chars[0];
+}
+
+bool blankGlyph(uint32_t glyph)
+{
+    return glyph == 0 || glyph == ' ' || glyph == 0xA0;
+}
+
+bool verticalGlyph(uint32_t glyph)
+{
+    return glyph == 0x2502 || glyph == 0x2503 || glyph == 0x2551;
+}
+
+int firstGlyph(Session& session, int row, int from)
+{
+    int col = from;
+    while (col < session.cols && blankGlyph(glyphAt(session, row, col)))
+    {
+        ++col;
+    }
+    return col;
+}
+
+int borderOf(Session& session, int row)
+{
+    const int col = firstGlyph(session, row, 0);
+    return col < session.cols && verticalGlyph(glyphAt(session, row, col)) ? col : -1;
+}
+
+// The top or bottom edge of an input box.
+bool edgeRow(Session& session, int row)
+{
+    const int col = firstGlyph(session, row, 0);
+    const uint32_t glyph = col < session.cols ? glyphAt(session, row, col) : 0;
+    return glyph >= 0x2500 && glyph <= 0x259F && !verticalGlyph(glyph);
+}
+
+// AI CLIs draw the typed text as rows of their own, below each other after a prompt sign (Claude Code, Codex, Grok)
+// or beside a line (OpenCode).
+bool drawnInput(Session& session, InputRows& input)
+{
+    const int cursor = session.cursorRow;
+    const int border = borderOf(session, cursor);
+    int first = -1;
+    int left = 0;
+    for (int row = cursor; row >= 0 && borderOf(session, row) == border && !edgeRow(session, row); --row)
+    {
+        const int col = firstGlyph(session, row, border + 1);
+        const uint32_t glyph = col + 1 < session.cols ? glyphAt(session, row, col) : 0;
+        if ((glyph == 0x276F || glyph == 0x203A || glyph == '>') && blankGlyph(glyphAt(session, row, col + 1)))
+        {
+            first = row;
+            left = col + 2;
+            break;
+        }
+    }
+    const auto empty = [&](int row) { return firstGlyph(session, row, border + 1) >= session.cols; };
+    const bool sign = first >= 0;
+    if (!sign)
+    {
+        if (border < 0)
+        {
+            return false;
+        }
+        first = cursor;
+        while (first > 0 && borderOf(session, first - 1) == border)
+        {
+            --first;
+        }
+        while (first < cursor && empty(first))
+        {
+            ++first;
+        }
+        left = session.cursorCol;
+        for (int row = first; row <= cursor; ++row)
+        {
+            left = std::min(left, firstGlyph(session, row, border + 1));
+        }
+    }
+    if (session.cursorCol < left)
+    {
+        return false;
+    }
+    for (int row = first + (sign ? 1 : 0); row <= cursor; ++row)
+    {
+        if (firstGlyph(session, row, border + 1) < left)
+        {
+            return false;
+        }
+    }
+    int last = cursor;
+    int filled = cursor; // Last row before an empty one.
+    bool gap = false;
+    while (last + 1 < session.rows && borderOf(session, last + 1) == border && !edgeRow(session, last + 1) &&
+           firstGlyph(session, last + 1, border + 1) >= left)
+    {
+        ++last;
+        gap = gap || empty(last);
+        filled = gap ? filled : last;
+    }
+    // Empty lines belong to the text only inside a box.
+    const bool boxed = last + 1 < session.rows && edgeRow(session, last + 1);
+    if (boxed && !sign)
+    {
+        // OpenCode writes the model's name into the box, below an empty line.
+        while (last > cursor && !empty(last))
+        {
+            --last;
+        }
+        while (last > cursor && empty(last))
+        {
+            --last;
+        }
+    }
+    input = { first, boxed ? last : filled, left, border, true };
+    return true;
+}
+
+} // namespace
+
+bool inputMark(Session& session, int64_t line0, int col0, int64_t& line1, int& col1, bool trim, int& toStart, int& toEnd)
 {
     termios mode{};
     // A program that reads whole lines would get the arrow keys as text.
@@ -439,54 +577,92 @@ bool inputMark(Session& session, int64_t line0, int col0, int64_t& line1, int& c
         const VTermLineInfo* info = vterm_state_get_lineinfo(state, row);
         return info != nullptr && info->continuation;
     };
-    int first = session.cursorRow;
-    while (first > 0 && continues(first))
+    InputRows input;
+    input.first = session.cursorRow;
+    while (input.first > 0 && continues(input.first))
     {
-        --first;
+        --input.first;
     }
-    int last = session.cursorRow;
-    while (last + 1 < session.rows && continues(last + 1))
+    input.last = session.cursorRow;
+    while (input.last + 1 < session.rows && continues(input.last + 1))
     {
-        ++last;
+        ++input.last;
+    }
+    if (input.first == input.last)
+    {
+        drawnInput(session, input);
     }
     const int64_t live = session.scrollbackDropped + static_cast<int64_t>(session.scrollback.size());
-    if (line0 < live + first || line1 > live + last || line1 < line0)
+    if (line0 < live + input.first || line1 > live + input.last || line1 < line0)
     {
         return false;
     }
-    // Cells counted from the first row of the line.
-    const int cols = session.cols;
-    const int start = static_cast<int>(line0 - live - first) * cols + std::clamp(col0, 0, cols);
-    int end = static_cast<int>(line1 - live - first) * cols + std::clamp(col1, 0, cols);
-    const int cursor = (session.cursorRow - first) * cols + session.cursorCol;
-    const auto codepoint = [&](int at) {
-        VTermScreenCell cell{};
-        vterm_screen_get_cell(session.screen, VTermPos{ first + at / cols, at % cols }, &cell);
-        return cell.chars[0];
-    };
-    if (trim)
-    {
-        while (end > start && end > cursor && (codepoint(end - 1) == 0 || codepoint(end - 1) == ' '))
+    using Place = std::pair<int, int>; // Row and column.
+    const Place cursor{ session.cursorRow, session.cursorCol };
+    const auto rowEnd = [&](int row) {
+        if (!input.drawn && row < input.last)
+        {
+            return session.cols;
+        }
+        int end = session.cols;
+        // Typed blanks count only where the program does not fill its rows with them.
+        const auto skip = [&](bool blanks) {
+            while (end > input.left && (glyphAt(session, row, end - 1) == 0 || (blanks && blankGlyph(glyphAt(session, row, end - 1)))))
+            {
+                --end;
+            }
+        };
+        skip(input.drawn || trim);
+        if (input.border >= 0 && end > input.left && verticalGlyph(glyphAt(session, row, end - 1)))
         {
             --end;
+            skip(true);
+            // Grok draws a scroll bar inside the box.
+            const uint32_t bar = end - 1 > input.left ? glyphAt(session, row, end - 1) : 0;
+            if (bar >= 0x2500 && bar <= 0x259F && blankGlyph(glyphAt(session, row, end - 2)))
+            {
+                --end;
+                skip(true);
+            }
         }
-        if (end > start)
-        {
-            line1 = live + first + (end - 1) / cols;
-            col1 = (end - 1) % cols + 1;
-        }
+        return row == cursor.first ? std::max(end, cursor.second) : end;
+    };
+    const auto place = [&](int64_t line, int col) {
+        const int row = static_cast<int>(line - live);
+        return Place{ row, std::clamp(col, input.left, std::max(input.left, rowEnd(row))) };
+    };
+    const Place start = place(line0, col0);
+    const Place end = place(line1, col1);
+    if (trim)
+    {
+        col1 = end.second;
     }
-    const auto characters = [&](int from, int to) {
+    // The blank or line break between two drawn rows is not counted, because a long word is split without one.
+    const auto characters = [&](Place from, Place to) {
         int count = 0;
-        for (int at = from; at < to; ++at)
+        for (int row = from.first; row <= to.first; ++row)
         {
-            count += codepoint(at) != static_cast<uint32_t>(-1) ? 1 : 0;
+            const int stop = row == to.first ? to.second : rowEnd(row);
+            for (int col = row == from.first ? from.second : input.left; col < stop; ++col)
+            {
+                count += glyphAt(session, row, col) != static_cast<uint32_t>(-1) ? 1 : 0;
+            }
         }
         return count;
     };
-    toStart = start >= cursor ? characters(cursor, start) : -characters(start, cursor);
-    length = characters(start, end);
-    return length > 0;
+    const auto steps = [&](Place to) {
+        const bool nextRow = to.first < input.last && to.second == rowEnd(to.first) && cursor == Place{ to.first + 1, input.left };
+        const bool back = to < cursor;
+        const int count = back ? characters(to, cursor) : characters(cursor, to);
+        if (cursor == to || nextRow || (count == 0 && !input.drawn))
+        {
+            return 0;
+        }
+        return back ? -std::max(count, 1) : std::max(count, 1);
+    };
+    toStart = steps(start);
+    toEnd = steps(end);
+    return characters(start, end) > 0;
 }
 
 std::string pasteBytes(const std::string& text)

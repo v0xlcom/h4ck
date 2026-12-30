@@ -12,6 +12,7 @@ A native Omniverse Kit app for managing **spaces** and **shells**: a human UI, a
 - **MCP** — agents call those same actions over stdio
 - **Browser** — your default Linux browser in a window on a private X display, which agents can see and operate
 - **Voice** — while the Voice window is open, AI answers are read aloud; setup in `voice/README.md`
+- **Face** — a photorealistic 3D head that speaks these answers, moved by NVIDIA Audio2Face-3D; it needs the Voice window, and `face/setup.sh` fetches the head and model
 
 Built on NVIDIA Omniverse Kit (kit-app-template lineage). Kit and Omniverse binaries remain under NVIDIA’s product terms; h4ck’s own sources in this repository are licensed under **LGPL-2.1**.
 
@@ -22,7 +23,8 @@ Built on NVIDIA Omniverse Kit (kit-app-template lineage). Kit and Omniverse bina
 - Network on first build to fetch Kit dependencies via `repo.sh`
 - For the Browser window: Xephyr and a browser (tested with Firefox)
 - For Voice: a CUDA GPU, and `voice/build.sh` once to fetch the engine and model
-- To build: development files for X11, Xext, Xtst and libpng
+- For Face: an RTX GPU with about 2.7 GB of free memory, and `face/setup.sh` once to fetch the head and model
+- To build: development files for X11, Xext, Xtst and libpng, and for Voice also PulseAudio and libsystemd
 
 ## Quick start
 
@@ -41,8 +43,9 @@ Optional: set `H4CK_ROOT` to this repository root if you launch Kit from an unus
 | Path | Role |
 |------|------|
 | `source/apps/` | Kit app config |
-| `source/extensions/h4ck.*` | Core, terminal, shell, console, browser, voice |
+| `source/extensions/h4ck.*` | Core, terminal, shell, console, browser, voice, face |
 | `voice/` | Kokoro voice engine, hooks, and OpenCode plugin |
+| `face/` | Renderer of the 3D head and its speech model |
 | `api/` | Headless CLI entry |
 | `mcp/` | MCP server |
 | `tools/` | Launch / reload helpers |

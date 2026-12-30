@@ -1,4 +1,5 @@
 #include <h4ck/core/IHarness.h>
+#include <h4ck/core/ResizeSettle.h>
 
 #include "nested_input.h"
 
@@ -1100,12 +1101,14 @@ private:
         {
             return;
         }
-        applyGeometry();
+        // Once mapped, only onFrame() changes the geometry, after the size has settled.
         if (!m_mapped)
         {
+            applyGeometry();
             XMapRaised(m_dpy, m_child);
             XFlush(m_dpy);
             m_mapped = true;
+            m_settle.reset();
         }
     }
 
@@ -1476,20 +1479,21 @@ private:
         int w = 0;
         int h = 0;
         contentRect(x, y, w, h);
-        const auto now = std::chrono::steady_clock::now();
-        if (x != m_pendingX || y != m_pendingY || w != m_pendingW || h != m_pendingH)
+        ++m_frame;
+        if (m_mapped && (x != m_x || y != m_y || w != m_w || h != m_h))
         {
-            m_pendingX = x;
-            m_pendingY = y;
-            m_pendingW = w;
-            m_pendingH = h;
-            m_pendingAt = now;
-            m_pending = true;
+            int mouseX = 0;
+            int mouseY = 0;
+            unsigned mask = 0;
+            const bool down = queryPointer(mouseX, mouseY, mask) && (mask & Button1Mask) != 0;
+            if (m_settle.step(m_frame, { x, y, w, h }, down, mouseX, mouseY))
+            {
+                applyGeometry();
+            }
         }
-        if (m_pending && now - m_pendingAt >= std::chrono::milliseconds(100))
+        else
         {
-            applyGeometry();
-            m_pending = false;
+            m_settle.reset();
         }
         mapChild();
         fillNested();
@@ -1533,15 +1537,11 @@ private:
     int m_y = 0;
     int m_w = 0;
     int m_h = 0;
-    int m_pendingX = -1;
-    int m_pendingY = -1;
-    int m_pendingW = -1;
-    int m_pendingH = -1;
+    int m_frame = 0;
+    h4ck::ResizeSettle m_settle;
     bool m_mapped = false;
     bool m_haveFocus = false;
-    bool m_pending = false;
     bool m_chromeDrag = false;
-    std::chrono::steady_clock::time_point m_pendingAt = std::chrono::steady_clock::now();
 };
 
 const carb::PluginImplDesc kPluginImpl = {

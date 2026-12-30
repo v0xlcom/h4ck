@@ -122,12 +122,13 @@ struct IHarness
     // bracketed when the program asked for that.
     bool(CARB_ABI* pasteText)(int session, const char* text, int length);
 
-    // Returns 1 when the text from (line0, col0) to (line1, col1) is on the line with the cursor and the program
-    // reads single keys, so arrow keys and Backspace can edit it. toStart is the number of characters from the
-    // cursor to the start, negative when the start is to the left. length is the number of characters in the text.
+    // Returns 1 when the text from (line0, col0) to (line1, col1) is in the input with the cursor and the program
+    // reads single keys, so arrow keys and Backspace can edit it. toStart and toEnd are the arrow keys from the cursor
+    // to the start and the end, negative to the left and 0 only when the cursor is there. In an AI CLI, which breaks
+    // lines itself, more can be needed: a line break is counted only when nothing else is left (see EraseWalk).
     // With trim, blank cells after the text are cut from line1 and col1.
     int(CARB_ABI* inputMark)(int session, int64_t line0, int col0, int64_t* line1, int* col1, bool trim, int* toStart,
-                             int* length);
+                             int* toEnd);
 };
 
 } // namespace h4ck

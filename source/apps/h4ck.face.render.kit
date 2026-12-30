@@ -1,0 +1,51 @@
+[package]
+title = "h4ck face renderer"
+version = "0.4.0"
+description = "Windowless RTX renderer of the Face window. h4ck.face starts it; it is not opened by hand."
+keywords = ["app"]
+
+[dependencies]
+"omni.usd" = {}
+"omni.hydra.rtx" = {}
+"omni.kit.loop-default" = {}
+"omni.kit.material.library" = {}
+"omni.kit.renderer.capture" = {}
+"omni.kit.viewport.rtx" = {}
+"omni.kit.viewport.utility" = {}
+"omni.kit.viewport.window" = {}
+
+[settings.app]
+fastShutdown = true
+window.width = 640
+window.height = 640
+asyncRendering = false
+vsync = false
+runLoops.main.rateLimitEnabled = true
+runLoops.main.rateLimitFrequency = 30 # As many pictures as Audio2Face-3D gives.
+
+[settings.app.renderer]
+multiGpu.enabled = false
+
+[settings.crashreporter]
+skipOldDumpUpload = true
+url = ""
+gatherUserStory = false
+
+[settings.exts."omni.gpu_foundation".startup]
+skipErrorDialogs = true
+
+
+########################################################################################################################
+# BEGIN GENERATED PART (Remove from 'BEGIN' to 'END' to regenerate)
+########################################################################################################################
+
+# Kit SDK Version: 110.4.2+production.399290.36ca6bbb.gl
+
+# Version lock for all dependencies:
+[settings.app.exts]
+enabled = [
+]
+
+########################################################################################################################
+# END GENERATED PART
+########################################################################################################################

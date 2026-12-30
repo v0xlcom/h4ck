@@ -50,6 +50,7 @@ namespace h4ck
 struct Presenter
 {
     void* frames[2] = { nullptr, nullptr };
+    size_t frameCapacity = 0;
     int which = 0;
     int cols = 0;
     int rows = 0;
@@ -133,17 +134,22 @@ bool presenterPaint(Presenter* presenter,
     const int height = fullRows * cellHeight;
     const size_t frameBytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4u;
     const bool resized = presenter->cols != cols || presenter->rows != fullRows;
-    if (resized)
+    if (resized && frameBytes > presenter->frameCapacity)
     {
+        // A quarter more than needed, so growing the window a little does not allocate again.
+        const size_t capacity = frameBytes + frameBytes / 4u;
         retireBuffer(presenter, presenter->frames[0]);
         retireBuffer(presenter, presenter->frames[1]);
         presenter->frames[0] = nullptr;
         presenter->frames[1] = nullptr;
-        if (cudaMalloc(&presenter->frames[0], frameBytes) != cudaSuccess)
+        presenter->frameCapacity = 0;
+        presenter->cols = 0;
+        presenter->rows = 0;
+        if (cudaMalloc(&presenter->frames[0], capacity) != cudaSuccess)
         {
             presenter->frames[0] = nullptr;
         }
-        if (cudaMalloc(&presenter->frames[1], frameBytes) != cudaSuccess)
+        if (cudaMalloc(&presenter->frames[1], capacity) != cudaSuccess)
         {
             presenter->frames[1] = nullptr;
         }
@@ -155,8 +161,12 @@ bool presenterPaint(Presenter* presenter,
             presenter->frames[1] = nullptr;
             return false;
         }
-        cudaMemsetAsync(presenter->frames[0], 0, frameBytes, presenter->stream);
-        cudaMemsetAsync(presenter->frames[1], 0, frameBytes, presenter->stream);
+        presenter->frameCapacity = capacity;
+    }
+    if (resized)
+    {
+        // Only the frame painted now. Kit may still read the other one, and the next paint overwrites it.
+        cudaMemsetAsync(presenter->frames[presenter->which], 0, frameBytes, presenter->stream);
         presenter->cols = cols;
         presenter->rows = fullRows;
     }

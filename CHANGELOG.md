@@ -2,6 +2,31 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project uses [Semantic Versioning](https://semver.org/) for the h4ck application (`h4ck.app` and its extensions).
 
+## [Unreleased]
+
+## [0.4.0] - 2026-12-30
+
+### Added
+
+- Voice: while it speaks, other players are paused, and sound that cannot be paused is faded to 10 %. Both go on afterwards.
+- Face window (`h4ck.face`): a photorealistic 3D head speaks what the Voice window reads. NVIDIA's Audio2Face-3D moves lips, jaw, tongue, cheeks and brows by the sound, in German and English. The head blinks, looks around, and looks worried at bad news. It runs in a process of its own. Setup: `face/setup.sh`.
+- Voice: German is read by a German voice, Victoria (`kikiri-german-victoria`), and English by Emma. h4ck chooses by the text, and the window shows who is speaking. Run `voice/build.sh` once to fetch her.
+- The Delete and Backspace keys erase marked text in the line being typed.
+- Voice: "Sprich ..." and "Erzähl ..." (also "Erzaehl ...") at the start of a prompt read the whole answer aloud, like "Speak ..." and "Tell me ...".
+
+### Changed
+
+- Voice: Victoria and Emma are equally loud, and louder than before: about 10 dB for Victoria and 7 dB for Emma, without clipping.
+- Voice: the spoken sentence is in the language of the prompt, German or English. Before, it was always English.
+- While a window is resized, the shells and the Browser page keep their size until the drag ends or pauses, as USD Composer's viewport does (`ResizeSettle.h`). This cuts GPU work during a drag, which is the suspected trigger of a GPU crash (`ERROR_DEVICE_LOST`).
+- Shell frame buffers on the GPU are reused when they are large enough.
+
+### Fixed
+
+- Marked text in a prompt of several rows can be erased in Claude Code, Codex, Grok and OpenCode. Cut and Delete were greyed out there, because these programs break the lines themselves.
+- Reload opens the "h4ck logs" terminal again. Before, h4ck came back without it.
+- The Browser page was resized on every frame of a drag, although it was meant to wait.
+
 ## [0.3.0] - 2026-12-28
 
 ### Changed

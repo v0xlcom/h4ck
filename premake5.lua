@@ -33,6 +33,8 @@ repo_build.prebuild_copy {
 -- Apps: for each app generate batch files and a project based on kit files (e.g. my_name.my_app.kit)
 -- Kit registers the app as h4ck.app. The test launcher must use that id.
 define_app("h4ck.app")
+-- The second Kit process of h4ck.face. Listing it here fetches the RTX renderer.
+define_app("h4ck.face.render")
 
 project "h4ck_api"
     kind "ConsoleApp"

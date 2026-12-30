@@ -51,19 +51,21 @@ struct Beginning
     bool chatOnly = false; // The AI answers in the chat and changes nothing.
 };
 
-// Dictation can write "Reid" for "read".
+// Dictation can write "Reid" for "read" and "ließ" for "lies".
 inline Beginning beginningOf(const std::vector<std::string>& words)
 {
     static const std::set<std::string> before = { "please", "ok", "okay", "now", "and", "so", "bitte", "jetzt" };
     static const std::vector<std::pair<std::vector<std::string>, Wish>> phrases = {
         { { "tell", "me" }, Wish::Aloud }, { { "tell" }, Wish::Aloud }, { { "say" }, Wish::Aloud }, { { "speak" }, Wish::Aloud },
         { { "read" }, Wish::Aloud }, { { "lies" }, Wish::Aloud }, { { "lese" }, Wish::Aloud }, { { "vorlesen" }, Wish::Aloud },
-        { { "sag" }, Wish::Aloud }, { { "sage" }, Wish::Aloud },
+        { { "sag" }, Wish::Aloud }, { { "sage" }, Wish::Aloud }, { { "lie\xC3\x9F" }, Wish::Aloud },
+        { { "sprich" }, Wish::Aloud }, { { "spreche" }, Wish::Aloud }, { { "erz\xC3\xA4hl" }, Wish::Aloud }, { { "erz\xC3\xA4hle" }, Wish::Aloud },
+        { { "erzaehl" }, Wish::Aloud }, { { "erzaehle" }, Wish::Aloud },
         { { "write" }, Wish::Silent }, { { "schreib" }, Wish::Silent }, { { "schreibe" }, Wish::Silent }
     };
     static const std::set<std::string> read = { "reid", "reed" };
-    // Not "tell" and "speak": "Tell me why it fails and fix it" is work.
-    static const std::set<std::string> chat = { "read", "reid", "reed", "say", "write", "lies", "lese", "sag", "sage", "schreib", "schreibe", "vorlesen" };
+    // Not "tell" and "speak", "erzähl" and "sprich": "Tell me why it fails and fix it" is work.
+    static const std::set<std::string> chat = { "read", "reid", "reed", "say", "write", "lies", "lie\xC3\x9F", "lese", "sag", "sage", "schreib", "schreibe", "vorlesen" };
     size_t at = 0;
     while (at < words.size() && before.count(words[at]) != 0)
     {
@@ -89,7 +91,7 @@ inline Beginning beginningOf(const std::string& prompt)
 // known, and it must name reading, the answer, and which part or that it is meant aloud.
 inline bool asksToRead(const std::string& prompt)
 {
-    static const std::set<std::string> read = { "read", "reads", "reading", "say", "speak", "tell", "sag", "sage", "lies", "lese", "lesen", "vorlesen", "vorliest" };
+    static const std::set<std::string> read = { "read", "reads", "reading", "say", "speak", "tell", "sag", "sage", "sprich", "spreche", "erz\xC3\xA4hl", "erz\xC3\xA4hle", "erzaehl", "erzaehle", "lies", "lie\xC3\x9F", "lese", "lesen", "vorlesen", "vorliest" };
     static const std::set<std::string> answer = { "answer", "response", "reply", "text", "explanation", "antwort", "erkl\xC3\xA4rung" };
     static const std::set<std::string> which = { "whole", "complete", "completely", "full", "entire", "last", "latest", "previous", "aloud", "loud", "loudly",
                                                  "ganze", "ganzen", "ganz", "komplette", "komplett", "vollst\xC3\xA4ndige", "vollst\xC3\xA4ndig", "gesamte", "letzte",
@@ -103,7 +105,7 @@ inline bool asksToRead(const std::string& prompt)
     }
     const auto words = wordsOf(prompt);
     const Beginning beginning = beginningOf(words);
-    static const std::set<std::string> rest = { "it", "this", "that", "out", "aloud", "allowed", "loud" };
+    static const std::set<std::string> rest = { "it", "this", "that", "out", "aloud", "allowed", "loud", "mir", "es", "das", "vor", "laut", "mal", "bitte" };
     if (beginning.wish == Wish::Aloud && std::all_of(words.begin() + static_cast<std::ptrdiff_t>(beginning.words), words.end(),
                                                      [](const std::string& word) { return rest.count(word) != 0; }))
     {
@@ -123,21 +125,43 @@ inline bool asksToRead(const std::string& prompt)
     return found == 7 && prompt.find_first_of("0123456789\\@#$<>{}=") == std::string::npos;
 }
 
-inline bool isGerman(const std::string& text)
+// Above 0 for German, below 0 for English, 0 when a text does not tell, such as "OK."
+inline int germanScore(const std::string& text)
 {
-    static const std::set<std::string> german = { "der", "die", "das", "und", "ist", "nicht", "ein", "eine", "einen", "zu", "den", "mit", "f\xC3\xBCr", "auf", "im",
-                                                  "sich", "von", "dem", "es", "ich", "du", "sie", "wird", "sind", "auch", "wenn", "aber", "oder", "wie", "kann", "nur",
-                                                  "noch", "hat", "habe", "jetzt", "bei", "aus", "nach", "zum", "zur" };
-    static const std::set<std::string> english = { "the", "and", "is", "not", "a", "an", "to", "of", "with", "for", "on", "in", "it", "i", "you", "are", "that",
-                                                   "this", "be", "can", "or", "but", "if", "as", "has", "have", "now", "at", "from", "by", "will", "was", "your" };
+    // Words of both languages, such as "in", "was" and "will", are in neither list.
+    static const std::set<std::string> german = {
+        "der", "die", "das", "und", "ist", "nicht", "ein", "eine", "einen", "einer", "zu", "den", "mit", "f\xC3\xBCr", "auf", "im", "sich", "von", "dem", "es",
+        "ich", "du", "sie", "wir", "ihr", "wird", "sind", "auch", "wenn", "aber", "oder", "wie", "kann", "nur", "noch", "hat", "habe", "haben", "jetzt", "bei",
+        "aus", "nach", "zum", "zur", "mir", "dir", "mich", "dich", "mein", "meine", "dein", "deine", "alle", "alles", "kein", "keine", "wurde", "wurden",
+        "werden", "bitte", "fertig", "fehler", "datei", "dateien", "hier", "dann", "mehr", "sehr", "ja", "nein", "doch", "mal", "warum", "wo", "welche", "soll",
+        "kannst", "hallo", "guten", "danke", "weiter", "sprich", "spreche", "sag", "sage", "lies", "lese", "schreib", "schreibe", "mach", "mache", "zeig", "zeige", "neu", "neue"
+    };
+    static const std::set<std::string> english = {
+        "the", "and", "is", "not", "a", "to", "of", "with", "for", "on", "it", "i", "you", "we", "they", "are", "that", "this", "be", "can", "or", "but", "if",
+        "as", "has", "have", "now", "at", "from", "by", "your", "my", "me", "all", "no", "yes", "please", "what", "why", "how", "where", "which", "when",
+        "should", "would", "could", "do", "does", "did", "were", "been", "there", "here", "then", "more", "new", "file", "files", "error", "errors", "done",
+        "ready", "hello", "thanks", "say", "read", "write", "tell", "make", "show", "add", "fix", "passed", "failed", "works", "let", "us", "go", "continue"
+    };
     int score = 0;
     for (const std::string& word : wordsOf(text))
     {
-        score += static_cast<int>(german.count(word)) - static_cast<int>(english.count(word));
-        score += word.find("\xC3\xA4") != std::string::npos || word.find("\xC3\xB6") != std::string::npos ||
-                         word.find("\xC3\xBC") != std::string::npos || word.find("\xC3\x9F") != std::string::npos ? 1 : 0;
+        bool sign = false; // Umlauts, large ones too, and \xC3\x9F.
+        for (const char* letter : { "\xC3\xA4", "\xC3\xB6", "\xC3\xBC", "\xC3\x9F", "\xC3\x84", "\xC3\x96", "\xC3\x9C" })
+        {
+            sign = sign || word.find(letter) != std::string::npos;
+        }
+        for (const std::string end : { "ung", "ungen", "keit", "heit", "lich", "reich", "iert" })
+        {
+            sign = sign || (word.size() > end.size() + 3 && word.compare(word.size() - end.size(), end.size(), end) == 0);
+        }
+        score += static_cast<int>(german.count(word)) - static_cast<int>(english.count(word)) + (sign ? 1 : 0);
     }
-    return score > 0;
+    return score;
+}
+
+inline bool isGerman(const std::string& text)
+{
+    return germanScore(text) > 0;
 }
 
 // Drops signs that are not read: emoji, arrows, boxes. Letters with accents, dashes and quotes stay.
